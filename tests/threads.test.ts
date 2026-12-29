@@ -76,6 +76,14 @@ describe("updateThread", () => {
 		expect(row(db, thread.id)).toMatchObject({ title: "new title" });
 	});
 
+	test("changes the summary on its own", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const thread = chronicle.write((given) => createThread(given, input(createProject(given).id, { summary: "first", tags: ["Front End"] })));
+		const updated = chronicle.write((given) => updateThread(given, thread.id, { summary: "second" }));
+		expect(updated).toMatchObject({ title: thread.title, summary: "second", status: "open", tags: ["front-end"] });
+		expect(row(db, thread.id)).toMatchObject({ summary: "second" });
+	});
+
 	test("archives and reopens through status", async () => {
 		const { chronicle, db } = await memoryChronicle();
 		const thread = chronicle.write((given) => createThread(given, input(createProject(given).id)));

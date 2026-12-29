@@ -279,6 +279,27 @@ describe("updateEntry", () => {
 		expect(row(db, created.id)).toMatchObject({ logged_at: created.loggedAt, happened_at: created.happenedAt });
 	});
 
+	test("only the fields given change, including the optional ones", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ why: "because", detail: "first" }), auckland));
+		const update = chronicle.write((given) =>
+			updateEntry(given, created.id, { why: null, detail: "second", private: true, source: "user", status: "reverted" }, auckland),
+		);
+		expect(update).toMatchObject({
+			headline: created.headline,
+			why: null,
+			detail: "second",
+			private: true,
+			source: "user",
+			status: "reverted",
+			startedOn: created.startedOn,
+			localDate: created.localDate,
+			happenedAt: created.happenedAt,
+			loggedAt: created.loggedAt,
+		});
+		expect(row(db, created.id)).toMatchObject({ why: null, detail: "second", private: 1, source: "user", status: "reverted" });
+	});
+
 	test("updated_at changes even with a held clock; logged_at never does", async () => {
 		const { chronicle } = await memoryChronicle();
 		const fixed = at("UTC", "2026-06-01T13:00:00Z");
