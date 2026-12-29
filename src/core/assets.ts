@@ -20,7 +20,7 @@ export interface StoredAsset {
 }
 
 export interface Asset extends StoredAsset {
-	/** Absolute path, checked to lie inside the chronicle's assets folder. */
+	/** Absolute path. */
 	file: string;
 }
 
@@ -159,7 +159,7 @@ export function retryPendingDeletions(chronicle: Chronicle): AssetDeletionFailur
 	return drainPendingDeletions(chronicle);
 }
 
-/** The assets of an entry, in attachment order, with validated absolute paths. */
+/** The assets of an entry, in the order they were attached. A file may be missing. */
 export function listAssets(db: DatabaseSync, entryId: number): Asset[] {
 	const id = requireId(entryId, "entry id", "nothing was listed");
 	requireEntry(db, id, "nothing was listed");
