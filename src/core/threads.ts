@@ -43,7 +43,7 @@ export function createThread(db: DatabaseSync, input: CreateThreadInput): Thread
 	requireId(input.projectId, "projectId");
 	requireProject(db, input.projectId);
 	const title = requireText(input.title, "title");
-	const summary = input.summary ?? "";
+	const summary = requireString(input.summary ?? "", "summary");
 	const tags = normaliseTags(input.tags ?? []);
 	const row = db
 		.prepare("INSERT INTO threads (project_id, title, summary) VALUES (?, ?, ?) RETURNING id, project_id, title, summary, status")
@@ -61,6 +61,13 @@ export function updateThread(db: DatabaseSync, id: number, changes: ThreadChange
 	requireId(id, "thread id");
 	const row = threadRow(db, id);
 	if (!row) throw new Error(`There is no thread with id ${id}; nothing was changed. Find the thread's id first, or create one.`);
+
+	if (row.status === "archived" && changes.projectId !== undefined && changes.projectId !== row.project_id && changes.status !== "open") {
+		throw new Error(
+			`Thread ${id} "${row.title}" is archived; its entries cannot be moved with it. ` +
+				`Reopen it in the same call with updateThread(db, ${id}, { status: "open", projectId: ${changes.projectId} }), or start another thread.`,
+		);
+	}
 
 	const columns: [string, SQLInputValue][] = [];
 	const set = (column: string, value: SQLInputValue) => {
@@ -132,7 +139,9 @@ function normaliseTags(tags: string[]): string[] {
 function normaliseTag(raw: string): string {
 	if (typeof raw !== "string") throw new Error(`Each tag must be a word, not ${String(raw)}; nothing was changed.`);
 	let tag = "";
-	for (const char of raw.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")) {
+	// Programming-language signs get words, so C++, C# and C stay distinct.
+	const readable = raw.toLowerCase().replace(/\+/g, "-plus-").replace(/#/g, "-sharp-");
+	for (const char of readable.normalize("NFD").replace(/\p{M}/gu, "")) {
 		if (/^[a-z0-9]$/.test(char)) tag += char;
 		else if (/\p{L}|\p{N}/u.test(char)) {
 			throw new Error(

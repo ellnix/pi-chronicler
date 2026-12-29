@@ -22,12 +22,12 @@ describe("createThread", () => {
 		const { chronicle, db } = await memoryChronicle();
 		const project = createProject(db);
 		const thread = chronicle.write((given) =>
-			createThread(given, input(project.id, { summary: "One ' quoted line", tags: ["Front End", "front_end", "front-end", "  UI/UX  ", "café", "a--b"] })),
+			createThread(given, input(project.id, { summary: "One ' quoted line", tags: ["Front End", "front_end", "front-end", "  UI/UX  ", "café", "crème", "a--b"] })),
 		);
 		expect(thread).toMatchObject({ projectId: project.id, status: "open", summary: "One ' quoted line" });
-		expect(thread.tags).toEqual(["a-b", "cafe", "front-end", "ui-ux"]);
+		expect(thread.tags).toEqual(["a-b", "cafe", "creme", "front-end", "ui-ux"]);
 		expect(row(db, thread.id)).toMatchObject({ project_id: project.id, status: "open", summary: "One ' quoted line" });
-		expect(tags(db, thread.id)).toEqual(["a-b", "cafe", "front-end", "ui-ux"]);
+		expect(tags(db, thread.id)).toEqual(["a-b", "cafe", "creme", "front-end", "ui-ux"]);
 	});
 
 	test("defaults the summary to an empty line and refuses an unknown project", async () => {
@@ -45,6 +45,25 @@ describe("createThread", () => {
 			/cannot hold|no letters or digits|ASCII/,
 		);
 		expect(count(db)).toBe(0);
+	});
+
+	test("keeps C++, C# and c as distinct tags", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		const thread = chronicle.write((given) => createThread(given, input(project.id, { tags: ["C++", "C#", "c"] })));
+		expect(thread.tags).toEqual(["c", "c-plus-plus", "c-sharp"]);
+		expect(tags(db, thread.id)).toEqual(["c", "c-plus-plus", "c-sharp"]);
+	});
+
+	test("refuses a summary that is not text, on create and update", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		expect(() => chronicle.write((given) => createThread(given, input(project.id, { summary: {} as unknown as string })))).toThrow(/summary must be text/);
+		expect(() => chronicle.write((given) => createThread(given, input(project.id, { summary: 5 as unknown as string })))).toThrow(/summary must be text/);
+		const thread = chronicle.write((given) => createThread(given, input(project.id)));
+		expect(() => chronicle.write((given) => updateThread(given, thread.id, { summary: 5 as unknown as string }))).toThrow(/summary must be text/);
+		expect(row(db, thread.id)).toMatchObject({ summary: "" });
+		expect(count(db)).toBe(1);
 	});
 
 	test("stores titles as parameters, and refuses blank ones", async () => {
@@ -111,6 +130,21 @@ describe("updateThread", () => {
 			expect(db.prepare("SELECT project_id FROM entries WHERE id = ?").get(entry.id)).toEqual({ project_id: second.id });
 		}
 		expect(db.prepare("SELECT project_id FROM entries WHERE id = ?").get(elsewhere.id)).toEqual({ project_id: second.id });
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("an archived thread cannot move its entries unless reopened in the same call", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const [first, second] = [createProject(db), createProject(db)];
+		const thread = chronicle.write((given) => createThread(given, input(first.id)));
+		const entry = chronicle.write((given) => createEntry(given, { headline: faker.git.commitMessage(), threadId: thread.id }));
+		chronicle.write((given) => updateThread(given, thread.id, { status: "archived" }));
+		expect(() => chronicle.write((given) => updateThread(given, thread.id, { projectId: second.id }))).toThrow(/archived.*same call/);
+		expect(row(db, thread.id)).toMatchObject({ project_id: first.id, status: "archived" });
+		expect(db.prepare("SELECT project_id FROM entries WHERE id = ?").get(entry.id)).toEqual({ project_id: first.id });
+		const moved = chronicle.write((given) => updateThread(given, thread.id, { status: "open", projectId: second.id }));
+		expect(moved).toMatchObject({ status: "open", projectId: second.id });
+		expect(db.prepare("SELECT project_id FROM entries WHERE id = ?").get(entry.id)).toEqual({ project_id: second.id });
 		expect(broken(db)).toEqual([]);
 	});
 

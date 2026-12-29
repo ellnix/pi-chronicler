@@ -103,6 +103,7 @@ export function createEntry(db: DatabaseSync, input: CreateEntryInput, options: 
 	const status = enumValue(input.status ?? "done", STATUSES, "status");
 	const source = enumValue(input.source ?? "agent", SOURCES, "source");
 	const isPrivate = requireBoolean(input.private ?? false);
+	const wantedLinks = validatedLinks(input.links ?? []);
 	const { threadId, projectId } = threadAndProjectForCreate(db, input);
 	assertOpen(db, threadId);
 
@@ -129,7 +130,7 @@ export function createEntry(db: DatabaseSync, input: CreateEntryInput, options: 
 			now,
 			nullableText(input.sessionId, "sessionId"),
 		) as unknown as EntryRow;
-	addLinks(db, row.id, input.links ?? []);
+	addLinks(db, row.id, wantedLinks);
 	return entryOf(db, row);
 }
 
@@ -202,7 +203,7 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
  * correction path here, so the agent is told the dates were left alone.
  */
 function laterWork(moment: LocalMoment, row: EntryRow, workedAt: string): { columns: [string, string][]; notice?: string } {
-	if (moment.happenedAt > row.happened_at && moment.localDate >= row.local_date && moment.localDate >= row.started_on) {
+	if (moment.happenedAt > row.happened_at && moment.localDate >= row.local_date) {
 		return { columns: [["happened_at", moment.happenedAt], ["local_date", moment.localDate]] };
 	}
 	return {
@@ -339,7 +340,7 @@ function validatedLinks(links: Link[]): Link[] {
 
 function addLinks(db: DatabaseSync, entryId: number, links: Link[]): void {
 	const insert = db.prepare("INSERT INTO links (entry_id, kind, target) VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
-	for (const link of validatedLinks(links)) insert.run(entryId, link.kind, link.target);
+	for (const link of links) insert.run(entryId, link.kind, link.target);
 }
 
 function enumValue<T extends string>(value: unknown, allowed: T[], label: string): T {

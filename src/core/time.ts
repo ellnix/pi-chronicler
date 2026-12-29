@@ -22,14 +22,12 @@ export interface LocalMoment {
 	localDate: string;
 	/** The user's calendar day now. */
 	today: string;
-	/** No time was given with the day. */
-	dayOnly: boolean;
-	/** The moment is now, rather than a time chosen within a day. */
-	isNow: boolean;
 }
 
 export function clock(options: TimeOptions = {}): Clock {
-	const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+	const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	// POSIX: an empty TZ means UTC, which Intl reports as the unusable "Etc/Unknown".
+	const timeZone = options.timeZone ?? (system === "Etc/Unknown" ? "UTC" : system) ?? "UTC";
 	formatter(timeZone); // An unknown zone is reported before anything is written.
 	const now = options.now;
 	return {
@@ -72,7 +70,7 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
 function wallClock(date: Date, timeZone: string): string {
 	const parts = formatter(timeZone).formatToParts(date);
 	const value = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
-	return `${value("year")}-${value("month")}-${value("day")}T${value("hour")}:${value("minute")}:${value("second")}`;
+	return `${value("year").padStart(4, "0")}-${value("month")}-${value("day")}T${value("hour")}:${value("minute")}:${value("second")}`;
 }
 
 function offsetMinutes(date: Date, timeZone: string): number {
@@ -86,12 +84,13 @@ export function localDay(at: string | Date, options: TimeOptions = {}): string {
 }
 
 const LOCAL_INPUT = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
-const USED_AS_INPUT = `Give a local day as YYYY-MM-DD, optionally with a time as YYYY-MM-DDTHH:MM; "yesterday" is for the agent to resolve first.`;
+const DAY_FORMAT = `Give a local day as YYYY-MM-DD, optionally with a time as YYYY-MM-DDTHH:MM; "yesterday" is for the agent to resolve first.`;
 
 /**
  * The first UTC instant whose wall clock is the one asked for, or, when a
- * clock change skips that time, the first instant after the gap. A repeated
- * time takes its first occurrence, so both answers are stable.
+ * clock change skips that time, the same clock reading shifted forward by the
+ * gap (02:30 -> 03:30). A repeated time takes its first occurrence, so both
+ * answers are stable.
  */
 function localToUtc(wall: string, timeZone: string, input: string): Date {
 	const wallAsUtc = Date.parse(`${wall}Z`);
@@ -104,7 +103,7 @@ function localToUtc(wall: string, timeZone: string, input: string): Date {
 	if (exact) return exact;
 	const afterGap = candidates.find((_, i) => walls[i]! > wall);
 	if (afterGap) return afterGap;
-	throw new Error(`"${input}" does not exist in ${timeZone}: the clock skipped it. Give a local time that exists, or a day and let noon be chosen. ${USED_AS_INPUT}`);
+	throw new Error(`"${input}" does not exist in ${timeZone}: the clock skipped it. Give a local time that exists, or a day and let noon be chosen. ${DAY_FORMAT}`);
 }
 
 /** Turns the local day the work was done on into the two columns that record it. */
@@ -112,22 +111,22 @@ export function resolveWorkedAt(workedAt: string | undefined, options: TimeOptio
 	const zone = clock(options);
 	const now = zone.now();
 	const today = wallClock(now, zone.timeZone).slice(0, 10);
-	const current = { happenedAt: utcTimestamp(now), localDate: today, today, dayOnly: true, isNow: true };
+	const current = { happenedAt: utcTimestamp(now), localDate: today, today };
 	if (workedAt === undefined) return current;
 
 	const match = LOCAL_INPUT.exec(workedAt);
-	if (!match) throw new Error(`"${workedAt}" is not a local day, with or without a time. ${USED_AS_INPUT}`);
+	if (!match) throw new Error(`"${workedAt}" is not a local day, with or without a time. ${DAY_FORMAT}`);
 	const day = match[1]!;
 	const date = new Date(`${day}T00:00:00Z`);
 	if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
-		throw new Error(`"${day}" is not a calendar day; "yesterday" is for the agent to resolve first. ${USED_AS_INPUT}`);
+		throw new Error(`"${day}" is not a calendar day; "yesterday" is for the agent to resolve first. ${DAY_FORMAT}`);
 	}
 	if (day > today) {
 		throw new Error(`${day} is in the future in ${zone.timeZone}, where today is ${today}. Log work once it has happened, or give today or an earlier day.`);
 	}
 	const [hour, minute, second] = [match[2], match[3], match[4]];
 	if (hour !== undefined && (Number(hour) > 23 || Number(minute) > 59 || Number(second ?? "0") > 59)) {
-		throw new Error(`"${workedAt}" is not a local time; hours are 00-23 and minutes and seconds 00-59. ${USED_AS_INPUT}`);
+		throw new Error(`"${workedAt}" is not a local time; hours are 00-23 and minutes and seconds 00-59. ${DAY_FORMAT}`);
 	}
 
 	// A bare today is now. A bare past day is local noon, far from the night
@@ -137,7 +136,10 @@ export function resolveWorkedAt(workedAt: string | undefined, options: TimeOptio
 	const happened = localToUtc(wall, zone.timeZone, workedAt);
 	const localDate = wallClock(happened, zone.timeZone).slice(0, 10);
 	if (localDate !== day) {
-		throw new Error(`"${workedAt}" has no local time on ${day} in ${zone.timeZone}: the clock change puts it on ${localDate}. Give that day instead, or a local time that exists. ${USED_AS_INPUT}`);
+		throw new Error(`"${workedAt}" has no local time on ${day} in ${zone.timeZone}: the clock change puts it on ${localDate}. Give that day instead, or a local time that exists. ${DAY_FORMAT}`);
 	}
-	return { happenedAt: utcTimestamp(happened), localDate, today, dayOnly: hour === undefined, isNow: false };
+	if (happened.getTime() > now.getTime()) {
+		throw new Error(`"${workedAt}" is later than now in ${zone.timeZone} (now is ${utcTimestamp(now)}). Give an earlier local time, or the bare day.`);
+	}
+	return { happenedAt: utcTimestamp(happened), localDate, today };
 }

@@ -91,6 +91,53 @@ describe("createEntry", () => {
 		expect(broken(db)).toEqual([]);
 	});
 
+	test.each(["0999-01-01", "0001-01-01"])("resolves an old calendar year: %s", async (workedAt) => {
+		const { chronicle, db } = await memoryChronicle();
+		const clock = at("UTC", "2026-01-01T00:00:00Z");
+		const entry = chronicle.write((given) => createEntry(given, input({ workedAt }), clock));
+		expect(entry).toMatchObject({ startedOn: workedAt, localDate: workedAt, happenedAt: `${workedAt}T12:00:00Z` });
+		expect(row(db, entry.id)).toMatchObject({ happened_at: `${workedAt}T12:00:00Z` });
+	});
+
+	test("rejects a local time later than now, on create and update", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		expect(() => chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T23:59" }), auckland))).toThrow(/later than now/);
+		const created = chronicle.write((given) => createEntry(given, input(), auckland));
+		expect(() =>
+			chronicle.write((given) => updateEntry(given, created.id, { workedAt: "2026-06-02T23:59", headline: "x" }, auckland)),
+		).toThrow(/later than now/);
+		expect(row(db, created.id)).toMatchObject({ headline: created.headline, happened_at: created.happenedAt });
+		expect(count(db)).toBe(1);
+	});
+
+	test("validates links before writing, even if the caller catches inside write()", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		chronicle.write((given) => {
+			try {
+				createEntry(given, input({ links: [{ kind: "tweet" as "url", target: "x" }] }), auckland);
+			} catch (error) {
+				expect(String(error)).toMatch(/Link kind "tweet"/);
+			}
+		});
+		expect(count(db)).toBe(0);
+		expect(db.prepare("SELECT count(*) AS n FROM links").get()?.n).toBe(0);
+	});
+
+	test("an empty POSIX TZ means UTC", async () => {
+		const { chronicle } = await memoryChronicle();
+		const before = process.env.TZ;
+		process.env.TZ = "";
+		try {
+			const entry = chronicle.write((given) => createEntry(given, input()));
+			expect(entry.localDate).toBe(entry.happenedAt.slice(0, 10));
+			const update = chronicle.write((given) => updateEntry(given, entry.id, { headline: "still writable" }));
+			expect(update.headline).toBe("still writable");
+		} finally {
+			if (before === undefined) delete process.env.TZ;
+			else process.env.TZ = before;
+		}
+	});
+
 	test("a whole day skipped by the clock says so", async () => {
 		const { chronicle, db } = await memoryChronicle();
 		const apia = at("Pacific/Apia", "2026-01-01T00:00:00Z");
@@ -362,6 +409,23 @@ describe("updateEntry", () => {
 		expect(dated.notice).toMatch(/Dates were left at/);
 		expect(row(db, created.id)).toMatchObject({ started_on: "2026-06-02", local_date: "2026-06-02" });
 		expect(broken(db)).toEqual([]);
+	});
+
+	test("a later instant on an earlier local day never moves local_date back", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const tokyo = at("Asia/Tokyo", "2026-06-03T00:00:00Z");
+		const created = chronicle.write((given) =>
+			createEntry(given, input({ startedOn: "2026-05-30", workedAt: "2026-06-02T00:30" }), tokyo),
+		);
+		expect(created).toMatchObject({ startedOn: "2026-05-30", localDate: "2026-06-02", happenedAt: "2026-06-01T15:30:00Z" });
+		const travel = at("America/Los_Angeles", "2026-06-02T02:00:00Z");
+		// 09:00 PDT is 16:00Z, after the stored 15:30Z, but on an earlier local day.
+		const update = chronicle.write((given) =>
+			updateEntry(given, created.id, { workedAt: "2026-06-01T09:00", headline: "dated travel" }, travel),
+		);
+		expect(update).toMatchObject({ headline: "dated travel", happenedAt: created.happenedAt, localDate: created.localDate });
+		expect(update.notice).toMatch(/Dates were left at/);
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-30", local_date: "2026-06-02", happened_at: "2026-06-01T15:30:00Z" });
 	});
 
 	test("a repeated hour resolving before stored work leaves dates alone", async () => {
