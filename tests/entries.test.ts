@@ -490,3 +490,169 @@ describe("updateEntry", () => {
 		expect(count(db)).toBe(1);
 	});
 });
+
+describe("correctDates", () => {
+	const lateAuckland = at("Pacific/Auckland", "2026-06-05T00:00:00Z"); // local noon on 2026-06-05
+
+	test("sets both dates exactly, earlier or later, and leaves the rest alone", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) =>
+			createEntry(given, input({ startedOn: "2026-05-30", workedAt: "2026-06-02T10:00", status: "in_progress" }), lateAuckland),
+		);
+		const earlier = chronicle.write((given) =>
+			updateEntry(given, created.id, { correctDates: { startedOn: "2026-05-28", workedAt: "2026-06-01T23:30" } }, lateAuckland),
+		);
+		expect(earlier).toMatchObject({
+			startedOn: "2026-05-28",
+			localDate: "2026-06-01",
+			happenedAt: "2026-06-01T11:30:00Z",
+			loggedAt: created.loggedAt,
+			status: "in_progress",
+		});
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-28", local_date: "2026-06-01", happened_at: "2026-06-01T11:30:00Z" });
+		const later = chronicle.write((given) =>
+			updateEntry(given, created.id, { correctDates: { startedOn: "2026-05-29", workedAt: "2026-06-03T09:00" } }, lateAuckland),
+		);
+		expect(later).toMatchObject({ startedOn: "2026-05-29", localDate: "2026-06-03", happenedAt: "2026-06-02T21:00:00Z" });
+		expect(later.updatedAt).not.toBe(created.updatedAt);
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("startedOn alone keeps the recorded time", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T10:00" }), lateAuckland));
+		const corrected = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { startedOn: "2026-05-27" } }, lateAuckland));
+		expect(corrected).toMatchObject({ startedOn: "2026-05-27", localDate: created.localDate, happenedAt: created.happenedAt });
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-27", happened_at: created.happenedAt });
+	});
+
+	test("a bare day on the stored local_date does not change the recorded time", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-01T22:30" }), auckland));
+		const withStart = chronicle.write((given) =>
+			updateEntry(given, created.id, { correctDates: { startedOn: "2026-05-31", workedAt: "2026-06-01" } }, auckland),
+		);
+		expect(withStart).toMatchObject({ startedOn: "2026-05-31", localDate: "2026-06-01", happenedAt: created.happenedAt });
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-31", happened_at: "2026-06-01T10:30:00Z" });
+		const worded = chronicle.write((given) =>
+			updateEntry(given, created.id, { correctDates: { workedAt: "2026-06-01" }, headline: "reworded" }, auckland),
+		);
+		expect(worded).toMatchObject({ headline: "reworded", happenedAt: created.happenedAt, localDate: "2026-06-01" });
+		expect(() => chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-06-01" } }, auckland))).toThrow(
+			/changes nothing/,
+		);
+	});
+
+	test("only workedAt before the recorded start moves both dates of a one-day entry", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T10:00" }), lateAuckland));
+		expect(created).toMatchObject({ startedOn: "2026-06-02", localDate: "2026-06-02" });
+		const corrected = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-05-30" } }, lateAuckland));
+		expect(corrected).toMatchObject({ startedOn: "2026-05-30", localDate: "2026-05-30", happenedAt: "2026-05-30T00:00:00Z" });
+		expect(localDay(corrected.happenedAt, lateAuckland)).toBe("2026-05-30");
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-30", local_date: "2026-05-30" });
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("only workedAt before the start of days-spanning work asks for startedOn", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) =>
+			createEntry(given, input({ startedOn: "2026-05-30", workedAt: "2026-06-02T10:00" }), lateAuckland),
+		);
+		expect(() => chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-05-29" } }, lateAuckland))).toThrow(
+			/before started_on 2026-05-30.*2026-05-30 to 2026-06-02.*Give correctDates.startedOn/,
+		);
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-05-30", local_date: "2026-06-02", happened_at: created.happenedAt });
+		expect(broken(db)).toEqual([]);
+		const fixed = chronicle.write((given) =>
+			updateEntry(given, created.id, { correctDates: { startedOn: "2026-05-28", workedAt: "2026-05-29" } }, lateAuckland),
+		);
+		expect(fixed).toMatchObject({ startedOn: "2026-05-28", localDate: "2026-05-29", happenedAt: "2026-05-29T00:00:00Z" });
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("correcting to a later day keeps started_on for spanning work, moves both for one day", async () => {
+		const { chronicle } = await memoryChronicle();
+		const spanning = chronicle.write((given) =>
+			createEntry(given, input({ startedOn: "2026-05-30", workedAt: "2026-06-01T10:00" }), lateAuckland),
+		);
+		const oneDay = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-01T10:00" }), lateAuckland));
+		const correct = (id: number) =>
+			chronicle.write((given) => updateEntry(given, id, { correctDates: { workedAt: "2026-06-03T09:00" } }, lateAuckland));
+		expect(correct(spanning.id)).toMatchObject({ startedOn: "2026-05-30", localDate: "2026-06-03", happenedAt: "2026-06-02T21:00:00Z" });
+		expect(correct(oneDay.id)).toMatchObject({ startedOn: "2026-06-03", localDate: "2026-06-03", happenedAt: "2026-06-02T21:00:00Z" });
+	});
+
+	test("refuses correctDates together with workedAt, and an empty correction", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T10:00" }), lateAuckland));
+		expect(() =>
+			chronicle.write((given) => updateEntry(given, created.id, { workedAt: "2026-06-04", correctDates: { workedAt: "2026-06-01" } }, lateAuckland)),
+		).toThrow(/give one or the other, not both/);
+		expect(() => chronicle.write((given) => updateEntry(given, created.id, { correctDates: {} }, lateAuckland))).toThrow(/correctDates is empty/);
+		expect(row(db, created.id)).toMatchObject({ updated_at: created.updatedAt, local_date: "2026-06-02" });
+	});
+
+	test.each<[Record<string, string>, RegExp]>([
+		[{ workedAt: "2026-06-06" }, /in the future/],
+		[{ workedAt: "2026-06-05T23:59" }, /later than now/],
+		[{ workedAt: "2026-02-30" }, /is not a calendar day/],
+		[{ workedAt: "2026-06-01T24:00" }, /is not a local time/],
+		[{ workedAt: "yesterday" }, /is not a local day/],
+		[{ startedOn: "2026-13-01" }, /calendar day|local day/],
+		[{ startedOn: "2026-06-06" }, /in the future/],
+		[{ startedOn: "2026-06-03" }, /after the day worked/],
+	])("validates %o like creation", async (correctDates, message) => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T10:00" }), lateAuckland));
+		expect(() => chronicle.write((given) => updateEntry(given, created.id, { correctDates }, lateAuckland))).toThrow(message);
+		expect(row(db, created.id)).toMatchObject({ started_on: "2026-06-02", local_date: "2026-06-02", happened_at: created.happenedAt });
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("an archived thread refuses a correction until reopened", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		const thread = insertThread(db, { project_id: project.id });
+		const created = chronicle.write((given) =>
+			createEntry(given, input({ threadId: Number(thread.id), projectId: project.id, workedAt: "2026-06-02T10:00" }), lateAuckland),
+		);
+		chronicle.write((given) => updateThread(given, Number(thread.id), { status: "archived" }));
+		expect(() =>
+			chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-06-01" } }, lateAuckland)),
+		).toThrow(/archived/);
+		expect(row(db, created.id)).toMatchObject({ local_date: "2026-06-02", happened_at: created.happenedAt });
+		chronicle.write((given) => updateThread(given, Number(thread.id), { status: "open" }));
+		const fixed = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-06-01" } }, lateAuckland));
+		expect(fixed).toMatchObject({ startedOn: "2026-06-01", localDate: "2026-06-01" });
+	});
+
+	test("a correction across a daylight-saving change", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-03-08T02:30" }), newYork));
+		expect(created).toMatchObject({ startedOn: "2026-03-08", localDate: "2026-03-08", happenedAt: "2026-03-08T07:30:00Z" });
+		const earlier = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-03-07T01:30" } }, newYork));
+		expect(earlier).toMatchObject({ startedOn: "2026-03-07", localDate: "2026-03-07", happenedAt: "2026-03-07T06:30:00Z" });
+		expect(localDay(earlier.happenedAt, newYork)).toBe("2026-03-07");
+		const back = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-03-08T02:30" } }, newYork));
+		expect(back).toMatchObject({ startedOn: "2026-03-08", localDate: "2026-03-08", happenedAt: "2026-03-08T07:30:00Z" });
+		expect(broken(db)).toEqual([]);
+	});
+
+	test("a correction in a zone ahead of UTC follows the local day", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-01T22:30" }), auckland));
+		const corrected = chronicle.write((given) => updateEntry(given, created.id, { correctDates: { workedAt: "2026-06-02T00:30" } }, auckland));
+		expect(corrected).toMatchObject({ startedOn: "2026-06-02", localDate: "2026-06-02", happenedAt: "2026-06-01T12:30:00Z" });
+		expect(localDay(corrected.happenedAt, auckland)).toBe("2026-06-02");
+		expect(row(db, corrected.id)).toMatchObject({ local_date: "2026-06-02", happened_at: "2026-06-01T12:30:00Z" });
+	});
+
+	test("the notice for a date that looked like later work points to correctDates", async () => {
+		const { chronicle } = await memoryChronicle();
+		const created = chronicle.write((given) => createEntry(given, input({ workedAt: "2026-06-02T10:00" }), lateAuckland));
+		const update = chronicle.write((given) => updateEntry(given, created.id, { workedAt: "2026-06-01T23:00", headline: "noted" }, lateAuckland));
+		expect(update.notice).toMatch(/Dates were left at.*correctDates.*startedOn/);
+		expect(update).toMatchObject({ happenedAt: created.happenedAt, localDate: created.localDate });
+	});
+});

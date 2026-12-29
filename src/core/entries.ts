@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { clock, resolveWorkedAt, utcTimestamp, type LocalMoment, type TimeOptions } from "./time.ts";
+import { clock, localDay, resolveWorkedAt, utcTimestamp, type Clock, type LocalMoment, type TimeOptions } from "./time.ts";
 
 export type EntryStatus = "done" | "in_progress" | "abandoned" | "reverted";
 export type EntrySource = "agent" | "user";
@@ -28,6 +28,12 @@ export interface CreateEntryInput {
 	sessionId?: string | null;
 }
 
+/** What was recorded is wrong; these are the right values, set exactly. */
+export interface DateCorrection {
+	startedOn?: string;
+	workedAt?: string;
+}
+
 export interface EntryChanges {
 	headline?: string;
 	why?: string | null;
@@ -40,6 +46,8 @@ export interface EntryChanges {
 	projectId?: number | null;
 	/** Later work only: moves happened_at and local_date. Never moves started_on. */
 	workedAt?: string;
+	/** Fixes wrong dates, earlier or later. Use this instead of workedAt, not with it. */
+	correctDates?: DateCorrection;
 	/** Added, never replaced. */
 	links?: Link[];
 }
@@ -136,7 +144,8 @@ export function createEntry(db: DatabaseSync, input: CreateEntryInput, options: 
 
 /**
  * Only the fields given change. `workedAt` is later work and moves happened_at
- * and local_date forward; without it the dates stay as they are. A bare day on
+ * and local_date forward; `correctDates` sets what was recorded wrong exactly,
+ * earlier or later; without either the dates stay as they are. A bare day on
  * the stored local_date means more work that day, not a move back. Links are
  * added, and updated_at moves on every successful update.
  */
@@ -149,6 +158,15 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
 	if (changes.threadId !== undefined && changes.threadId !== null) {
 		requireId(changes.threadId, "threadId");
 		assertOpen(db, changes.threadId);
+	}
+
+	if (changes.correctDates !== undefined && changes.workedAt !== undefined) {
+		throw new Error(
+			"workedAt records more work, but correctDates says what was recorded is wrong; give one or the other, not both. Nothing was changed.",
+		);
+	}
+	if (changes.correctDates !== undefined && changes.correctDates.startedOn === undefined && changes.correctDates.workedAt === undefined) {
+		throw new Error("correctDates is empty; give startedOn, workedAt or both as the right values. Nothing was changed.");
 	}
 
 	const zone = clock(options);
@@ -176,6 +194,9 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
 		for (const [column, value] of dates.columns) set(column, value);
 		notice = dates.notice;
 	}
+	if (changes.correctDates !== undefined) {
+		for (const [column, value] of correctedDates(changes.correctDates, row, zone, nowAt)) set(column, value);
+	}
 
 	const newLinks = newLinksFor(db, row.id, changes.links ?? []);
 	if (columns.length === 0 && newLinks.length === 0) {
@@ -199,8 +220,8 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
 /**
  * Date columns follow the instant of the latest work, and never go back: a
  * clock moved west, or a repeated hour resolving to its first occurrence, can
- * put a later instant on an earlier local day. A wrongly dated entry has no
- * correction path here, so the agent is told the dates were left alone.
+ * put a later instant on an earlier local day. A wrong date is fixed with
+ * updateEntry's correctDates, which this notice points to.
  */
 function laterWork(moment: LocalMoment, row: EntryRow, workedAt: string): { columns: [string, string][]; notice?: string } {
 	if (moment.happenedAt > row.happened_at && moment.localDate >= row.local_date) {
@@ -210,8 +231,40 @@ function laterWork(moment: LocalMoment, row: EntryRow, workedAt: string): { colu
 		columns: [],
 		notice:
 			`Dates were left at ${row.happened_at} (local day ${row.local_date}): "${workedAt}" is not later work there. ` +
-			`Give a later day or time to record more work, or omit workedAt for wording, status or links only.`,
+			`To fix a wrong date use correctDates: { workedAt: "..." }, with startedOn too if the work spanned days; ` +
+			`to record more work give a later day or time, or omit workedAt for wording, status or links only.`,
 	};
+}
+
+/**
+ * Sets the recorded dates exactly. A bare day that is the stored local_date
+ * keeps the recorded time. One-day work moves both days with workedAt; work
+ * that spanned days keeps started_on, unless the correction goes before it,
+ * which needs startedOn too.
+ */
+function correctedDates(correction: DateCorrection, row: EntryRow, zone: Clock, nowAt: Date): [string, string][] {
+	const today = localDay(nowAt, zone);
+	const startedOn = correction.startedOn === undefined ? undefined : requireDay(correction.startedOn, today, "correctDates.startedOn");
+	const fixed = correction.workedAt;
+	const moment = fixed === undefined ? undefined : resolveWorkedAt(fixed, { timeZone: zone.timeZone, now: nowAt });
+	const localDate = moment?.localDate ?? row.local_date;
+	const bareSameDay = fixed !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(fixed) && moment?.localDate === row.local_date;
+	const happenedAt = bareSameDay || moment === undefined ? row.happened_at : moment.happenedAt;
+
+	let newStart = startedOn ?? row.started_on;
+	if (startedOn === undefined && moment !== undefined && moment.localDate !== row.local_date) {
+		if (row.started_on === row.local_date) newStart = moment.localDate; // one day of work, moved
+		else if (moment.localDate < row.started_on) {
+			throw new Error(
+				`correctDates.workedAt is ${moment.localDate}, before started_on ${row.started_on}; the work spanned ${row.started_on} to ${row.local_date}. ` +
+					`Give correctDates.startedOn as well so both dates can be set. Nothing was changed.`,
+			);
+		}
+	}
+	if (newStart > localDate) {
+		throw new Error(`correctDates.startedOn ${newStart} is after the day worked ${localDate}; nothing was changed. Give a day on or before it.`);
+	}
+	return [["started_on", newStart], ["local_date", localDate], ["happened_at", happenedAt]];
 }
 
 function entryOf(db: DatabaseSync, row: EntryRow, notice?: string): Entry {
