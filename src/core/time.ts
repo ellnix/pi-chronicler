@@ -26,8 +26,9 @@ export interface LocalMoment {
 
 export function clock(options: TimeOptions = {}): Clock {
 	const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const chosen = options.timeZone ?? system ?? "UTC";
 	// POSIX: an empty TZ means UTC, which Intl reports as the unusable "Etc/Unknown".
-	const timeZone = options.timeZone ?? (system === "Etc/Unknown" ? "UTC" : system) ?? "UTC";
+	const timeZone = chosen === "Etc/Unknown" ? "UTC" : chosen;
 	formatter(timeZone); // An unknown zone is reported before anything is written.
 	const now = options.now;
 	return {

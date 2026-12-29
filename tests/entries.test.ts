@@ -123,6 +123,14 @@ describe("createEntry", () => {
 		expect(db.prepare("SELECT count(*) AS n FROM links").get()?.n).toBe(0);
 	});
 
+	test("Etc/Unknown, given as a zone, means UTC too", async () => {
+		const { chronicle } = await memoryChronicle();
+		const entry = chronicle.write((given) =>
+			createEntry(given, input({ workedAt: "2026-06-01T13:00" }), { timeZone: "Etc/Unknown", now: new Date("2026-06-02T00:00:00Z") }),
+		);
+		expect(entry).toMatchObject({ localDate: "2026-06-01", happenedAt: "2026-06-01T13:00:00Z" });
+	});
+
 	test("an empty POSIX TZ means UTC", async () => {
 		const { chronicle } = await memoryChronicle();
 		const before = process.env.TZ;
