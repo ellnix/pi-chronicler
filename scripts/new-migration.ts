@@ -21,6 +21,7 @@ fs.writeFileSync(
  * Changing a constraint means rebuilding the table: create the new one, copy
  * the rows, drop the old one, rename. Drop views that use it first and create
  * them again after, along with its indexes and triggers, which go with it.
+ * Its AUTOINCREMENT counter goes too: carry over its row in sqlite_sequence.
  *
  * @param {import("node:sqlite").DatabaseSync} db
  */

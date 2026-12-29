@@ -88,18 +88,25 @@ function runOne(db: DatabaseSync, { name, up }: Migration): void {
 	try {
 		// Other SQLite clients do not enforce references by default, so some may
 		// be broken already. That is no reason to refuse every update.
-		const alreadyBroken = new Set(brokenReferences(db));
+		const before = brokenReferences(db);
 		refuseAsync(up(db));
 		if (!db.isTransaction) throw new Error("it ended the transaction it runs in; remove its COMMIT or ROLLBACK");
-		const broken = brokenReferences(db).filter((reference) => !alreadyBroken.has(reference));
-		if (broken.length > 0) throw new Error(`it leaves broken references: ${broken.slice(0, 3).join(", ")}`);
+		for (const [reference, count] of brokenReferences(db)) {
+			const added = count - (before.get(reference) ?? 0);
+			if (added > 0) throw new Error(`it breaks ${added} references from ${reference}`);
+		}
 		db.prepare("INSERT INTO migrations (name, ran_at) VALUES (?, ?)").run(name, utcTimestamp());
 	} catch (error) {
 		throw new Error(`Migration ${name} failed: ${error instanceof Error ? error.message : error}`, { cause: error });
 	}
 }
 
-function brokenReferences(db: DatabaseSync): string[] {
-	const rows = db.prepare("PRAGMA foreign_key_check").all();
-	return rows.map((row) => `${row.table} row ${row.rowid} to ${row.parent}`);
+/** How many there are per pair of tables. Not which rows, as rebuilding a table may renumber them. */
+function brokenReferences(db: DatabaseSync): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const row of db.prepare("PRAGMA foreign_key_check").all()) {
+		const reference = `${row.table} to ${row.parent}`;
+		counts.set(reference, (counts.get(reference) ?? 0) + 1);
+	}
+	return counts;
 }

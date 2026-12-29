@@ -34,7 +34,8 @@ type Work<T> = (db: DatabaseSync) => T extends PromiseLike<unknown> ? never : T;
 /**
  * The database is reachable only through `read` and `write`. Another session
  * may migrate it at any time, so both first check that this code still knows
- * the schema.
+ * the schema. Finish any iterator inside them; one left open keeps this session
+ * on old data and unable to write.
  */
 export class Chronicle {
 	readonly #db: DatabaseSync;
@@ -45,9 +46,16 @@ export class Chronicle {
 		this.#migrations = migrations;
 	}
 
-	/** Everything `work` reads is from the same moment. */
+	/** Everything `work` reads is from the same moment. It cannot write. */
 	read<T>(work: Work<T>): T {
-		return this.#run("BEGIN", work);
+		return this.#run("BEGIN", (db) => {
+			db.exec("PRAGMA query_only = ON");
+			try {
+				return work(db);
+			} finally {
+				db.exec("PRAGMA query_only = OFF");
+			}
+		});
 	}
 
 	/** All that `work` writes is kept, or none if it throws. */
@@ -97,9 +105,33 @@ export async function openChronicle(options: OpenOptions = {}): Promise<Chronicl
 	}
 }
 
-/** Empty, for SQLite to fill. Its -wal and -shm files take on the same mode. */
+/**
+ * Creates the file empty, for SQLite to fill. Its -wal and -shm files take on
+ * the same mode.
+ *
+ * Never opens a file that exists. Closing it would drop every lock this
+ * process has on it (POSIX), including those SQLite holds for a chronicle that
+ * is already open, and another session could then delete the log that one is
+ * still writing to. Changing the mode opens nothing.
+ */
 function createPrivateFile(file: string): void {
-	fs.closeSync(fs.openSync(file, "a", 0o600));
+	try {
+		fs.closeSync(fs.openSync(file, "wx", 0o600));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		for (const end of ["", "-wal", "-shm"]) closeToOthers(file + end);
+	}
+}
+
+function closeToOthers(file: string): void {
+	const stat = fs.statSync(file, { throwIfNoEntry: false });
+	if (!stat || !(stat.mode & 0o077) || stat.uid !== process.getuid?.()) return;
+	try {
+		fs.chmodSync(file, stat.mode & 0o700);
+	} catch (error) {
+		// The last session to close removes the -wal and -shm, maybe just now.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
 }
 
 function explainBusy<T>(work: () => T): T {
@@ -132,12 +164,16 @@ async function useWriteAheadLog(db: DatabaseSync): Promise<void> {
 /**
  * Copies the database through a connection of its own, as the one that holds
  * the lock is in a transaction, where VACUUM is not allowed. The copy gets its
- * name only once complete. Retrying a failed update replaces it.
+ * name only once complete.
+ *
+ * The first copy made for an update is never replaced: the database may have
+ * been lost and started anew since. Later ones replace only each other.
  */
 function backup(file: string, firstPending: string): void {
 	const dir = path.join(path.dirname(file), "backups");
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const target = path.join(dir, `before_${firstPending}.db`);
+	const first = path.join(dir, `before_${firstPending}.db`);
+	const target = fs.existsSync(first) ? path.join(dir, `before_${firstPending}.latest.db`) : first;
 	const partial = `${target}.partial`;
 	fs.rmSync(partial, { force: true });
 	const source = new DatabaseSync(file, { readOnly: true });

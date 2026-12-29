@@ -85,6 +85,7 @@ describe("the other tables reject", () => {
 		const thread = createThread(db);
 		for (const tag of ["", "Front End", "UI"]) expect(() => insert(db, "thread_tags", { thread_id: thread.id, tag })).toThrow("CHECK");
 		expect(() => insert(db, "project_aliases", { project_id: 1, kind: "url", value: "x" })).toThrow("CHECK");
+		expect(() => insert(db, "project_aliases", { project_id: 1, kind: "name", value: " " })).toThrow("CHECK");
 		expect(() => createProject(db, { name: "" })).toThrow("CHECK");
 		expect(() => createThread(db, { title: "" })).toThrow("CHECK");
 	});

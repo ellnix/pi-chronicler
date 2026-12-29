@@ -62,6 +62,7 @@ GROUP BY t.id ORDER BY last_active DESC;
 ## Backups
 
 Before an update changes the schema, a copy goes in `backups/`, named after the
-first change it was made for. To restore one, close every session that uses
+first change it was made for. If that update was tried again later, the newest
+copy ends in `.latest.db`. To restore one, close every session that uses
 chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
 `chronicle.db` with the copy.
