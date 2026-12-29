@@ -35,6 +35,7 @@ describe("searchThreads", () => {
 			id: thread.id,
 			projectId: project.id,
 			project: project.name,
+			private: false,
 			title: "Offline mode",
 			summary: thread.summary,
 			tags: ["mobile", "sync"],
@@ -43,6 +44,12 @@ describe("searchThreads", () => {
 		};
 		expect(chronicle.read((db) => searchThreads(db, { query: "offline" }))).toEqual([found]);
 		expect(chronicle.read((db) => searchThreads(db))).toEqual([found]);
+	});
+
+	test.each([undefined, "sync"])("marks threads of private projects, for query %s", async (query) => {
+		const { db } = await memoryChronicle();
+		const thread = quietThread(db, { title: "sync", project_id: quietProject(db, { private: 1 }).id });
+		expect(searchThreads(db, { query })).toMatchObject([{ id: thread.id, private: true }]);
 	});
 
 	test("finds title, summary, tags and headlines, each thread once", async () => {

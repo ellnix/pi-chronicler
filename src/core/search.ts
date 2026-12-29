@@ -17,6 +17,8 @@ export interface FoundThread {
 	projectId: number;
 	/** The project's name. */
 	project: string;
+	/** Its project is private: ask the user before showing any of this to others. */
+	private: boolean;
 	title: string;
 	summary: string;
 	tags: string[];
@@ -46,7 +48,7 @@ export function searchThreads(db: DatabaseSync, { query, projectId, limit }: Thr
 	const match = matchAnyWord(query);
 	const rows = db
 		.prepare(`
-			SELECT t.id, t.project_id AS projectId, p.name AS project, t.title, t.summary, t.status,
+			SELECT t.id, t.project_id AS projectId, p.name AS project, p.private, t.title, t.summary, t.status,
 			  (SELECT max(local_date) FROM entries WHERE thread_id = t.id) AS lastActivity
 			FROM threads t JOIN projects p ON p.id = t.project_id
 			${match ? "JOIN thread_search ON thread_search.rowid = t.id" : ""}
@@ -56,7 +58,14 @@ export function searchThreads(db: DatabaseSync, { query, projectId, limit }: Thr
 		`)
 		.all({ projectId: projectId ?? null, limit: checkedLimit(limit), ...(match && { match }) });
 	const tags = db.prepare("SELECT tag FROM thread_tags WHERE thread_id = ? ORDER BY tag");
-	return rows.map((row) => ({ ...row, tags: tags.all(row.id as number).map(({ tag }) => tag) }) as FoundThread);
+	return rows.map(
+		(row) =>
+			({
+				...row,
+				private: row.private === 1,
+				tags: tags.all(row.id as number).map(({ tag }) => tag),
+			}) as FoundThread,
+	);
 }
 
 export function searchProjects(db: DatabaseSync, { query, limit }: ProjectSearch = {}): FoundProject[] {
