@@ -34,7 +34,8 @@ type Work<T> = (db: DatabaseSync) => T extends PromiseLike<unknown> ? never : T;
 /**
  * The database is reachable only through `read` and `write`. Another session
  * may migrate it at any time, so both first check that this code still knows
- * the schema.
+ * the schema. Finish any iterator inside them; one left open keeps this session
+ * on old data and unable to write.
  */
 export class Chronicle {
 	readonly #db: DatabaseSync;
@@ -118,8 +119,18 @@ function createPrivateFile(file: string): void {
 		fs.closeSync(fs.openSync(file, "wx", 0o600));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		const { mode, uid } = fs.statSync(file);
-		if (mode & 0o077 && uid === process.getuid?.()) fs.chmodSync(file, mode & 0o700);
+		for (const end of ["", "-wal", "-shm"]) closeToOthers(file + end);
+	}
+}
+
+function closeToOthers(file: string): void {
+	const stat = fs.statSync(file, { throwIfNoEntry: false });
+	if (!stat || !(stat.mode & 0o077) || stat.uid !== process.getuid?.()) return;
+	try {
+		fs.chmodSync(file, stat.mode & 0o700);
+	} catch (error) {
+		// The last session to close removes the -wal and -shm, maybe just now.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
 }
 

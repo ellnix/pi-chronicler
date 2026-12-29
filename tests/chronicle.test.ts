@@ -63,6 +63,23 @@ describe("read", () => {
 		const { chronicle } = await memoryChronicle();
 		expect(() => chronicle.read((db) => db.prepare("SELECT 1").iterate())).toThrow("not an iterator");
 	});
+
+	test("sees later work after refusing an iterator that had started", async () => {
+		const dir = temporaryDir();
+		const [chronicle, other] = [await openChronicle({ dir }), await openChronicle({ dir })];
+		for (let i = 0; i < 2; i++) other.write((db) => createProject(db));
+		const start = (db: DatabaseSync) => {
+			const rows = db.prepare("SELECT * FROM projects").iterate();
+			rows.next();
+			return rows;
+		};
+		expect(() => chronicle.read(start)).toThrow("not an iterator");
+		other.write((db) => createProject(db));
+		expect(projects(chronicle)).toHaveLength(3);
+		chronicle.write((db) => createProject(db));
+		chronicle.close();
+		other.close();
+	});
 });
 
 const openAndWrite = fileURLToPath(new URL("helpers/open-and-write.ts", import.meta.url));
@@ -117,10 +134,12 @@ describe("openChronicle", () => {
 	test("closes a database to others that was open to them, and adds no rights", async () => {
 		const dir = temporaryDir();
 		const file = path.join(dir, "chronicle.db");
+		const files = ["", "-wal", "-shm"].map((end) => file + end);
+		const live = await openChronicle({ dir });
+		for (const each of files) fs.chmodSync(each, 0o644);
 		(await openChronicle({ dir })).close();
-		fs.chmodSync(file, 0o644);
-		(await openChronicle({ dir })).close();
-		expect(mode(file)).toBe(0o600);
+		expect(files.map(mode)).toEqual([0o600, 0o600, 0o600]);
+		live.close();
 		fs.chmodSync(file, 0o444);
 		await openChronicle({ dir }).then((chronicle) => chronicle.close(), () => {});
 		expect(mode(file)).toBe(0o400);
