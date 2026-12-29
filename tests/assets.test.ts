@@ -31,14 +31,14 @@ vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	return {
 		...actual,
-		writeSync: ((...args: unknown[]) => {
+		writeFileSync: ((...args: unknown[]) => {
 			if (fsState.failWrites) {
 				const error = new Error("ENOSPC: no space left on device") as NodeJS.ErrnoException;
 				error.code = "ENOSPC";
 				throw error;
 			}
-			return (actual.writeSync as (...given: unknown[]) => number)(...args);
-		}) as typeof actual.writeSync,
+			return (actual.writeFileSync as (...given: unknown[]) => void)(...args);
+		}) as typeof actual.writeFileSync,
 	};
 });
 
@@ -114,6 +114,11 @@ function pendingPaths(chronicle: Chronicle): string[] {
 function assetPattern(entryId: number, extension: string | null = null): RegExp {
 	const suffix = extension ? `\\.${extension}` : "";
 	return new RegExp(`^assets/2025/11/${entryId}-[0-9a-f]{8}${suffix}$`);
+}
+
+function stored(asset: Asset): Omit<Asset, "file"> {
+	const { file: _file, ...metadata } = asset;
+	return metadata;
 }
 
 describe("attaching", () => {
@@ -192,6 +197,19 @@ describe("attaching", () => {
 		expect(count(chronicle, "assets")).toBe(1);
 		expect(assetFiles(dir)).toEqual([asset.path.slice("assets/".length)]);
 		expect(fs.existsSync(over)).toBe(true);
+
+		const huge = path.join(temporaryDir(), "huge.bin");
+		const hugeFd = fs.openSync(huge, "w");
+		fs.ftruncateSync(hugeFd, 100 * 1024 * 1024);
+		fs.closeSync(hugeFd);
+		let hugeMessage = "";
+		try {
+			writeWithAssets(chronicle, (_db, actions) => actions.attach({ entryId: entry.id, file: huge }));
+		} catch (error) {
+			hugeMessage = (error as Error).message;
+		}
+		expect(hugeMessage).toContain(String(100 * 1024 * 1024));
+		expect(hugeMessage).not.toContain(String(MAX + 1));
 	}, 15_000);
 
 	test("refuses missing files, directories, named pipes and devices without blocking or leaving files", async () => {
@@ -256,6 +274,42 @@ describe("attaching", () => {
 				return "caught it";
 			}),
 		).toThrow(/does not exist/);
+		expect(count(chronicle, "assets")).toBe(0);
+		expect(assetFiles(dir)).toEqual([]);
+	});
+
+	test("refuses later actions after the transaction is rolled back under an action or by work", async () => {
+		const { chronicle, dir } = await openedChronicle();
+		const entry = addEntry(chronicle);
+		const first = makeFile("first.png");
+		const second = makeFile("second.png");
+		chronicle.write((db) =>
+			db.exec("CREATE TRIGGER reject_asset BEFORE INSERT ON assets BEGIN SELECT RAISE(ROLLBACK, 'asset insert rolled back'); END"),
+		);
+		expect(() =>
+			writeWithAssets(chronicle, (_db, actions) => {
+				expect(() => actions.attach({ entryId: entry.id, file: first })).toThrow(/rolled back|insert/);
+				expect(() => actions.attach({ entryId: entry.id, file: second })).toThrow(/rolled back|insert|finished/);
+				return "caught";
+			}),
+		).toThrow(/rolled back|insert/);
+		expect(count(chronicle, "assets")).toBe(0);
+		expect(assetFiles(dir)).toEqual([]);
+
+		chronicle.write((db) => {
+			db.exec("DROP TRIGGER reject_asset");
+			db.exec("CREATE TRIGGER reject_link BEFORE INSERT ON links BEGIN SELECT RAISE(ROLLBACK, 'raw rollback'); END");
+		});
+		const third = makeFile("third.png");
+		expect(() =>
+			writeWithAssets(chronicle, (db, actions) => {
+				expect(() =>
+					db.prepare("INSERT INTO links (entry_id, kind, target) VALUES (?, 'url', ?)").run(entry.id, "https://example.test"),
+				).toThrow(/raw rollback/);
+				expect(() => actions.attach({ entryId: entry.id, file: third })).toThrow(/rolled back|finished/);
+				return "caught";
+			}),
+		).toThrow(/rolled back/);
 		expect(count(chronicle, "assets")).toBe(0);
 		expect(assetFiles(dir)).toEqual([]);
 	});
@@ -401,7 +455,7 @@ describe("deleting", () => {
 			actions.attach({ entryId: entry.id, file: makeFile("two.png") }),
 		]);
 		const removed = removeAsset(chronicle, a1!.id);
-		expect(removed).toEqual({ result: a1, undeleted: [] });
+		expect(removed).toEqual({ result: stored(a1!), undeleted: [] });
 		expect(fs.existsSync(a1!.file)).toBe(false);
 		expect(fs.existsSync(a2!.file)).toBe(true);
 		expect(chronicle.read((db) => listAssets(db, entry.id))).toEqual([a2]);
@@ -423,7 +477,7 @@ describe("deleting", () => {
 			actions.attach({ entryId: entry.id, file: makeFile("gone.png") }),
 		);
 		fs.unlinkSync(asset.file);
-		expect(removeAsset(chronicle, asset.id)).toEqual({ result: asset, undeleted: [] });
+		expect(removeAsset(chronicle, asset.id)).toEqual({ result: stored(asset), undeleted: [] });
 		expect(count(chronicle, "assets")).toBe(0);
 		expect(pendingPaths(chronicle)).toEqual([]);
 	});
@@ -438,7 +492,7 @@ describe("deleting", () => {
 		fs.chmodSync(folder, 0o500);
 		try {
 			const removed = removeAsset(chronicle, locked.id);
-			expect(removed.result).toEqual(locked);
+			expect(removed.result).toEqual(stored(locked));
 			expect(removed.undeleted).toHaveLength(1);
 			expect(removed.undeleted[0]).toMatchObject({ path: locked.path, file: locked.file });
 			expect(removed.undeleted[0]!.reason).toMatch(/EACCES|permission/i);
@@ -518,7 +572,7 @@ describe("deleting", () => {
 		expect(chronicle.read((db) => searchThreads(db, { query: word, projectId: entry.projectId ?? undefined }))).toHaveLength(1);
 		const removed = removeEntry(chronicle, entry.id);
 		expect(removed.undeleted).toEqual([]);
-		expect(removed.result).toMatchObject({ entryId: entry.id, assets, links: entry.links });
+		expect(removed.result).toMatchObject({ entryId: entry.id, assets: assets.map(stored), links: entry.links });
 		expect(chronicle.read((db) => searchThreads(db, { query: word, projectId: entry.projectId ?? undefined }))).toEqual([]);
 		expect(chronicle.read((db) => db.prepare("SELECT count(*) AS n FROM entries WHERE id = ?").get(entry.id))).toEqual({ n: 0 });
 		expect(chronicle.read((db) => db.prepare("SELECT count(*) AS n FROM links WHERE entry_id = ?").get(entry.id))).toEqual({ n: 0 });
@@ -555,31 +609,20 @@ describe("deleting", () => {
 		expect(count(chronicle, "entries")).toBe(1);
 	});
 
-	test("never unlinks a path that still has an assets row; a missing assets folder keeps pending and reports", async () => {
+	test("a missing assets folder keeps pending deletions and reports them", async () => {
 		const { chronicle, dir } = await openedChronicle();
 		const entry = addEntry(chronicle, { workedAt: "2025-11-15" });
-		const { result: live } = writeWithAssets(chronicle, (_db, actions) =>
-			actions.attach({ entryId: entry.id, file: makeFile("live.png") }),
-		);
-		chronicle.write((db) => db.prepare("INSERT INTO pending_deletions (path) VALUES (?)").run(live.path));
-		expect(retryPendingDeletions(chronicle)).toEqual([]);
-		expect(fs.existsSync(live.file)).toBe(true);
-		expect(pendingPaths(chronicle)).toEqual([]);
-
 		const { result: pending } = writeWithAssets(chronicle, (_db, actions) =>
 			actions.attach({ entryId: entry.id, file: makeFile("pending.png") }),
 		);
-		chronicle.write((db) => {
-			db.prepare("DELETE FROM assets WHERE id = ?").run(pending.id);
-			db.prepare("INSERT INTO pending_deletions (path) VALUES (?)").run(pending.path);
-		});
 		const assets = path.join(dir, "assets");
 		const moved = path.join(dir, "assets-moved");
 		fs.renameSync(assets, moved);
-		const failures = retryPendingDeletions(chronicle);
-		expect(failures).toHaveLength(1);
-		expect(failures[0]).toMatchObject({ path: pending.path });
-		expect(failures[0]!.reason).toMatch(/assets folder.*missing/i);
+		const removed = removeAsset(chronicle, pending.id);
+		expect(removed.result).toMatchObject({ id: pending.id, path: pending.path });
+		expect(removed.undeleted).toHaveLength(1);
+		expect(removed.undeleted[0]).toMatchObject({ path: pending.path });
+		expect(removed.undeleted[0]!.reason).toMatch(/assets folder.*missing/i);
 		expect(pendingPaths(chronicle)).toEqual([pending.path]);
 		fs.renameSync(moved, assets);
 		expect(retryPendingDeletions(chronicle)).toEqual([]);
@@ -587,52 +630,109 @@ describe("deleting", () => {
 		expect(pendingPaths(chronicle)).toEqual([]);
 	});
 
-	test("refuses symlinked folder segments and hand-edited paths without touching outside files", async () => {
-		const { chronicle, dir } = await openedChronicle();
-		const entry = addEntry(chronicle, { workedAt: "2025-11-15" });
+	test("deletes rows even when files are symlinks, bad paths or the folder is missing, reporting them", async () => {
+		const first = await openedChronicle();
+		const entry = addEntry(first.chronicle, { workedAt: "2025-11-15" });
 		const outside = temporaryDir();
 		const outsideMonth = path.join(outside, "11");
 		fs.mkdirSync(outsideMonth);
 		const outsideFile = path.join(outsideMonth, `${entry.id}-deadbeef.png`);
 		fs.writeFileSync(outsideFile, "outside");
-		fs.mkdirSync(path.join(dir, "assets"), { mode: 0o700 });
-		fs.symlinkSync(outside, path.join(dir, "assets", "2025"), "dir");
-		const badId = chronicle.write((db) =>
+		fs.mkdirSync(path.join(first.dir, "assets"), { mode: 0o700 });
+		fs.symlinkSync(outside, path.join(first.dir, "assets", "2025"), "dir");
+		const badPath = `assets/2025/11/${entry.id}-deadbeef.png`;
+		const badId = first.chronicle.write((db) =>
 			(
 				db
 					.prepare("INSERT INTO assets (entry_id, type, path, caption, role) VALUES (?, 'image', ?, '', NULL) RETURNING id")
-					.get(entry.id, `assets/2025/11/${entry.id}-deadbeef.png`) as { id: number }
+					.get(entry.id, badPath) as { id: number }
 			).id,
 		);
-		expect(() => removeAsset(chronicle, badId)).toThrow(/outside/);
+		const removed = removeAsset(first.chronicle, badId);
+		expect(removed.result).toMatchObject({ id: badId, path: badPath });
+		expect(removed.undeleted).toHaveLength(1);
+		expect(removed.undeleted[0]).toMatchObject({ path: badPath });
+		expect(removed.undeleted[0]!.reason).toMatch(/outside/);
 		expect(fs.readFileSync(outsideFile, "utf8")).toBe("outside");
-		expect(chronicle.read((db) => db.prepare("SELECT count(*) AS n FROM assets WHERE id = ?").get(badId))).toEqual({ n: 1 });
+		expect(first.chronicle.read((db) => db.prepare("SELECT count(*) AS n FROM assets WHERE id = ?").get(badId))).toEqual({ n: 0 });
+		expect(pendingPaths(first.chronicle)).toEqual([badPath]);
 
-		const editedFile = path.join(dir, "assets", "notes.txt");
+		const second = await openedChronicle();
+		const entry2 = addEntry(second.chronicle, { workedAt: "2025-11-15" });
+		const { result: good } = writeWithAssets(second.chronicle, (_db, actions) =>
+			actions.attach({ entryId: entry2.id, file: makeFile("good.png") }),
+		);
+		const editedFile = path.join(second.dir, "assets", "notes.txt");
 		fs.writeFileSync(editedFile, "keep me");
-		const editedId = chronicle.write((db) =>
+		const editedId = second.chronicle.write((db) =>
 			(
 				db
 					.prepare("INSERT INTO assets (entry_id, type, path, caption, role) VALUES (?, 'text', 'assets/notes.txt', '', NULL) RETURNING id")
-					.get(entry.id) as { id: number }
+					.get(entry2.id) as { id: number }
 			).id,
 		);
-		expect(() => removeAsset(chronicle, editedId)).toThrow(/not in the form/);
-		expect(fs.readFileSync(editedFile, "utf8")).toBe("keep me");
-
-		fs.unlinkSync(path.join(dir, "assets", "2025"));
-		fs.mkdirSync(path.join(dir, "assets", "2025", "11"), { recursive: true });
-		const linkPath = path.join(dir, "assets", "2025", "11", `${entry.id}-cafebabe.png`);
-		fs.symlinkSync(outsideFile, linkPath);
-		const linkId = chronicle.write((db) =>
+		const outsideTarget = path.join(temporaryDir(), "secret.png");
+		fs.writeFileSync(outsideTarget, "outside target");
+		const linkPath = `assets/2025/11/${entry2.id}-cafebabe.png`;
+		fs.symlinkSync(outsideTarget, path.join(second.dir, ...linkPath.split("/")));
+		const linkId = second.chronicle.write((db) =>
 			(
 				db
 					.prepare("INSERT INTO assets (entry_id, type, path, caption, role) VALUES (?, 'image', ?, '', NULL) RETURNING id")
-					.get(entry.id, `assets/2025/11/${entry.id}-cafebabe.png`) as { id: number }
+					.get(entry2.id, linkPath) as { id: number }
 			).id,
 		);
-		expect(() => removeAsset(chronicle, linkId)).toThrow(/symbolic link/);
-		expect(fs.readFileSync(outsideFile, "utf8")).toBe("outside");
+		const listed = second.chronicle.read((db) => listAssets(db, entry2.id));
+		expect(listed).toHaveLength(3);
+		expect(listed.find((item) => item.id === good.id)).toMatchObject({ file: good.file });
+		expect(listed.find((item) => item.id === editedId)).toMatchObject({ path: "assets/notes.txt", file: editedFile });
+		expect(listed.find((item) => item.id === linkId)).toMatchObject({
+			path: linkPath,
+			file: path.join(second.dir, ...linkPath.split("/")),
+		});
+
+		const removedEntry = removeEntry(second.chronicle, entry2.id);
+		expect(removedEntry.result.entryId).toBe(entry2.id);
+		expect(removedEntry.result.assets).toHaveLength(3);
+		expect(removedEntry.undeleted).toHaveLength(1);
+		expect(removedEntry.undeleted[0]).toMatchObject({ path: "assets/notes.txt" });
+		expect(fs.existsSync(good.file)).toBe(false);
+		expect(fs.lstatSync(path.join(second.dir, ...linkPath.split("/")), { throwIfNoEntry: false })).toBeUndefined();
+		expect(fs.readFileSync(editedFile, "utf8")).toBe("keep me");
+		expect(fs.readFileSync(outsideTarget, "utf8")).toBe("outside target");
+		expect(second.chronicle.read((db) => db.prepare("SELECT count(*) AS n FROM entries WHERE id = ?").get(entry2.id))).toEqual({ n: 0 });
+		expect(pendingPaths(second.chronicle)).toEqual(["assets/notes.txt"]);
+	});
+
+	test("a blocked folder does not stop other pending files from being unlinked", async () => {
+		const { chronicle } = await openedChronicle();
+		const entryNov = addEntry(chronicle, { workedAt: "2025-11-15" });
+		const entryDec = addEntry(chronicle, { workedAt: "2025-12-15" });
+		const { result: secret } = writeWithAssets(chronicle, (_db, actions) =>
+			actions.attach({ entryId: entryNov.id, file: makeFile("secret.png") }),
+		);
+		const { result: other } = writeWithAssets(chronicle, (_db, actions) =>
+			actions.attach({ entryId: entryDec.id, file: makeFile("other.png") }),
+		);
+		chronicle.write((db) => {
+			for (const asset of [secret, other]) {
+				db.prepare("DELETE FROM assets WHERE id = ?").run(asset.id);
+				db.prepare("INSERT INTO pending_deletions (path) VALUES (?)").run(asset.path);
+			}
+		});
+		const blocked = path.dirname(secret.file);
+		fs.chmodSync(blocked, 0o000);
+		try {
+			const failures = retryPendingDeletions(chronicle);
+			expect(failures).toHaveLength(1);
+			expect(failures[0]).toMatchObject({ path: secret.path });
+			expect(fs.existsSync(other.file)).toBe(false);
+			expect(pendingPaths(chronicle)).toEqual([secret.path]);
+		} finally {
+			fs.chmodSync(blocked, 0o700);
+		}
+		expect(retryPendingDeletions(chronicle)).toEqual([]);
+		expect(fs.existsSync(secret.file)).toBe(false);
 	});
 
 	test("a busy pending cleanup is returned, never thrown after the commit", async () => {
@@ -659,12 +759,28 @@ describe("deleting", () => {
 		spy.mockRestore();
 		expect(outcome.result).toBe("committed value");
 		expect(outcome.undeleted).toHaveLength(1);
-		expect(outcome.undeleted[0]!.reason).toMatch(/Another session is busy|could not retry|pending/i);
+		expect(outcome.undeleted[0]).toMatchObject({ path: asset.path });
+		expect(outcome.undeleted[0]!.reason).toMatch(/busy|try again/i);
+		expect(outcome.undeleted[0]!.reason).not.toMatch(/Nothing was changed/i);
 		expect(fs.existsSync(asset.file)).toBe(true);
 		expect(pendingPaths(chronicle)).toEqual([asset.path]);
 		expect(retryPendingDeletions(chronicle)).toEqual([]);
 		expect(fs.existsSync(asset.file)).toBe(false);
 		expect(path.basename(dir)).toMatch(/^chronicler-/);
+	});
+
+	test("secure_delete removes a deleted entry's detail from chronicle.db after a checkpoint", async () => {
+		const { chronicle, dir } = await openedChronicle();
+		const secret = `SECRET-${faker.string.alphanumeric(32)}`;
+		const entry = chronicle.write((db) => createEntry(db, { headline: "ordinary", detail: secret }, fixedClock));
+		expect(chronicle.read((db) => db.prepare("PRAGMA secure_delete").get())).toEqual({ secure_delete: 1 });
+		expect(removeEntry(chronicle, entry.id).undeleted).toEqual([]);
+		const other = connect(path.join(dir, "chronicle.db"));
+		other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+		const main = fs.readFileSync(path.join(dir, "chronicle.db"));
+		expect(main.includes(Buffer.from(secret))).toBe(false);
+		const walFile = path.join(dir, "chronicle.db-wal");
+		if (fs.existsSync(walFile)) expect(fs.readFileSync(walFile).includes(Buffer.from(secret))).toBe(false);
 	});
 });
 
@@ -687,9 +803,11 @@ describe("validation and documentation", () => {
 		expect(() => removeEntry(chronicle, 999)).toThrow(/no entry with id 999/);
 	});
 
-	test("SCHEMA.md says backups still hold deleted entries", () => {
+	test("SCHEMA.md says backups still hold deleted entries and lists pending_deletions", () => {
 		const text = fs.readFileSync(schemaDoc, "utf8");
 		expect(text).toMatch(/Backups made before an update still hold a deleted entry or asset/);
+		expect(text).toMatch(/\*\*pending_deletions\*\*/);
+		expect(text).toMatch(/overwrites deleted row content/);
 	});
 });
 

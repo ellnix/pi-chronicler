@@ -4,11 +4,12 @@ import * as path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Chronicle } from "./chronicle.ts";
 import { nextUpdatedAt, type Link } from "./entries.ts";
+import { isBusy } from "./sqlite.ts";
 
 export type AssetType = "image" | "video" | "document" | "text";
 export type AssetRole = "before" | "after";
 
-export interface Asset {
+export interface StoredAsset {
 	id: number;
 	entryId: number;
 	type: AssetType;
@@ -16,6 +17,9 @@ export interface Asset {
 	path: string;
 	caption: string;
 	role: AssetRole | null;
+}
+
+export interface Asset extends StoredAsset {
 	/** Absolute path, checked to lie inside the chronicle's assets folder. */
 	file: string;
 }
@@ -30,13 +34,13 @@ export interface AttachAssetInput {
 
 export interface AssetActions {
 	attach(input: AttachAssetInput): Asset;
-	removeAsset(assetId: number): Asset;
+	removeAsset(assetId: number): StoredAsset;
 	removeEntry(entryId: number): RemovedEntry;
 }
 
 export interface RemovedEntry {
 	entryId: number;
-	assets: Asset[];
+	assets: StoredAsset[];
 	links: Link[];
 }
 
@@ -82,8 +86,6 @@ interface EntryTargetRow {
 	thread_title: string | null;
 }
 
-class MissingAssetsFolderError extends Error {}
-
 /**
  * Runs `work` in one Chronicle write. Files attached through `actions.attach`
  * are removed if the write throws, including COMMIT failure. Row deletions
@@ -103,6 +105,10 @@ export function writeWithAssets<T>(chronicle: Chronicle, work: (db: DatabaseSync
 			};
 			const run = <A>(action: () => A): A => {
 				if (failure !== undefined) throw failure;
+				if (!db.isTransaction) {
+					failure = new Error("The write transaction was rolled back; this write is finished. Start a new writeWithAssets call.");
+					throw failure;
+				}
 				try {
 					return action();
 				} catch (error) {
@@ -127,6 +133,7 @@ export function writeWithAssets<T>(chronicle: Chronicle, work: (db: DatabaseSync
 			try {
 				const value = work(db, actions);
 				if (failure !== undefined) throw failure;
+				if (!db.isTransaction) throw new Error("The write transaction was rolled back; the write failed. Start a new writeWithAssets call.");
 				return value;
 			} finally {
 				active = false;
@@ -140,7 +147,7 @@ export function writeWithAssets<T>(chronicle: Chronicle, work: (db: DatabaseSync
 	return { result, undeleted };
 }
 
-export function removeAsset(chronicle: Chronicle, assetId: number): WriteResult<Asset> {
+export function removeAsset(chronicle: Chronicle, assetId: number): WriteResult<StoredAsset> {
 	return writeWithAssets(chronicle, (_db, actions) => actions.removeAsset(assetId));
 }
 
@@ -162,7 +169,7 @@ export function listAssets(db: DatabaseSync, entryId: number): Asset[] {
 		.all(id) as unknown as AssetRow[];
 	if (rows.length === 0) return [];
 	const dir = chronicleFolder(db);
-	return rows.map((row) => assetFromRow(dir, row));
+	return rows.map((row) => ({ ...assetFields(row), file: path.join(dir, ...row.path.split("/")) }));
 }
 
 function attachAsset(db: DatabaseSync, input: AttachAssetInput, created: Set<string>): Asset {
@@ -186,14 +193,11 @@ function attachAsset(db: DatabaseSync, input: AttachAssetInput, created: Set<str
 	const storedPath = `assets/${year}/${month}/${name}`;
 	const file = path.join(monthDir, name);
 	let fd: number;
-	const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+	const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
 	try {
 		fd = fs.openSync(file, flags, 0o600);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-			throw new Error(`An asset file named "${storedPath}" already exists; nothing was attached. Try attaching again.`, { cause: error });
-		}
-		throw new Error(`Could not create "${file}": ${errorMessage(error)}. Nothing was attached. Check the assets folder's permissions, then try again.`, { cause: error });
+		throw new Error(`Could not create "${file}": ${errorMessage(error)}. Nothing was attached. Try attaching again.`, { cause: error });
 	}
 	created.add(file);
 	try {
@@ -239,13 +243,19 @@ function copyAssetFile(source: string, destFd: number, target: string): void {
 			if (read === 0) break;
 			total += read;
 			if (total > MAX_ASSET_BYTES) {
+				let size = Math.max(total, info.size);
+				try {
+					size = Math.max(size, fs.fstatSync(sourceFd).size);
+				} catch {
+					// Keep the size already known.
+				}
 				throw new Error(
-					`The file "${source}" is larger than the 10 MB limit (${MAX_ASSET_BYTES} bytes): ${total} bytes were read before stopping; ` +
-						`nothing was attached. Crop it, compress it or make a smaller sample, then try again.`,
+					`The file "${source}" is ${size} bytes, larger than the 10 MB limit (${MAX_ASSET_BYTES} bytes); nothing was attached. ` +
+						`Crop it, compress it or make a smaller sample, then try again.`,
 				);
 			}
 			try {
-				writeAll(destFd, buffer, read);
+				fs.writeFileSync(destFd, buffer.subarray(0, read));
 			} catch (error) {
 				const reason = `Could not write "${target}": ${errorMessage(error)}. Nothing was attached. Free disk space or check permissions, then try again.`;
 				throw new Error(reason, { cause: error });
@@ -253,15 +263,6 @@ function copyAssetFile(source: string, destFd: number, target: string): void {
 		}
 	} finally {
 		fs.closeSync(sourceFd);
-	}
-}
-
-function writeAll(fd: number, buffer: Buffer, length: number): void {
-	let offset = 0;
-	while (offset < length) {
-		const written = fs.writeSync(fd, buffer, offset, length - offset);
-		if (written <= 0) throw new Error("the write made no progress");
-		offset += written;
 	}
 }
 
@@ -283,11 +284,11 @@ function attachTarget(db: DatabaseSync, entryId: number): EntryTargetRow {
 	return row;
 }
 
-function removeAssetFromDb(db: DatabaseSync, assetId: number): Asset {
+function removeAssetFromDb(db: DatabaseSync, assetId: number): StoredAsset {
 	const id = requireId(assetId, "asset id", "nothing was removed");
 	const row = db.prepare("SELECT id, entry_id, type, path, caption, role FROM assets WHERE id = ?").get(id) as unknown as AssetRow | undefined;
 	if (!row) throw new Error(`There is no asset with id ${id}; nothing was removed. List the entry's assets to see the ids.`);
-	const asset = assetFromRow(chronicleFolder(db), row);
+	const asset = assetFields(row);
 	db.prepare("DELETE FROM assets WHERE id = ?").run(id);
 	stagePending(db, row.path);
 	touchEntry(db, row.entry_id);
@@ -298,8 +299,7 @@ function removeEntryFromDb(db: DatabaseSync, entryId: number): RemovedEntry {
 	const id = requireId(entryId, "entry id", "nothing was removed");
 	requireEntry(db, id, "nothing was removed");
 	const assetRows = db.prepare("SELECT id, entry_id, type, path, caption, role FROM assets WHERE entry_id = ? ORDER BY id").all(id) as unknown as AssetRow[];
-	const dir = assetRows.length > 0 ? chronicleFolder(db) : null;
-	const assets = assetRows.map((row) => assetFromRow(dir!, row));
+	const assets = assetRows.map(assetFields);
 	const links = db
 		.prepare("SELECT kind, target FROM links WHERE entry_id = ? ORDER BY kind, target")
 		.all(id)
@@ -324,51 +324,53 @@ function touchEntry(db: DatabaseSync, entryId: number): void {
 }
 
 function drainPendingDeletions(chronicle: Chronicle): AssetDeletionFailure[] {
-	const failures: AssetDeletionFailure[] = [];
-	let hasPending: boolean;
+	let pending: string[];
 	try {
-		hasPending = chronicle.read((db) => db.prepare("SELECT 1 FROM pending_deletions LIMIT 1").get() !== undefined);
+		pending = chronicle.read((db) =>
+			db
+				.prepare("SELECT path FROM pending_deletions ORDER BY path")
+				.all()
+				.map((row) => String(row.path)),
+		);
 	} catch (error) {
 		return [{ reason: errorMessage(error) }];
 	}
-	if (!hasPending) return failures;
+	if (pending.length === 0) return [];
+	const failures: AssetDeletionFailure[] = [];
 	try {
 		chronicle.write((db) => {
 			const rows = db.prepare("SELECT path FROM pending_deletions ORDER BY path").all();
 			if (rows.length === 0) return;
 			const dir = chronicleFolder(db);
-			const hasAsset = db.prepare("SELECT 1 FROM assets WHERE path = ?");
 			const clear = db.prepare("DELETE FROM pending_deletions WHERE path = ?");
 			for (const row of rows) {
 				const stored = String(row.path);
-				if (hasAsset.get(stored)) {
-					clear.run(stored);
-					continue;
-				}
-				let file: string;
 				try {
-					file = assetFile(dir, stored);
+					const file = assetFile(dir, stored);
+					try {
+						fs.unlinkSync(file);
+						clear.run(stored);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code === "ENOENT") clear.run(stored);
+						else failures.push({ path: stored, file, reason: errorMessage(error) });
+					}
 				} catch (error) {
 					failures.push({ path: stored, reason: errorMessage(error) });
-					continue;
-				}
-				try {
-					fs.unlinkSync(file);
-					clear.run(stored);
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === "ENOENT") clear.run(stored);
-					else failures.push({ path: stored, file, reason: errorMessage(error) });
 				}
 			}
 		});
 	} catch (error) {
 		failures.length = 0;
-		failures.push({ reason: errorMessage(error) });
+		const busy = isBusy(error) || isBusy((error as { cause?: unknown } | null)?.cause);
+		const reason = busy
+			? "Another session is busy, so the pending file was not deleted yet; try again later."
+			: `Could not delete the pending file: ${errorMessage(error)}`;
+		for (const stored of pending) failures.push({ path: stored, reason });
 	}
 	return failures;
 }
 
-function assetFromRow(dir: string, row: AssetRow): Asset {
+function assetFields(row: AssetRow): StoredAsset {
 	return {
 		id: Number(row.id),
 		entryId: Number(row.entry_id),
@@ -376,7 +378,6 @@ function assetFromRow(dir: string, row: AssetRow): Asset {
 		path: row.path,
 		caption: row.caption,
 		role: row.role,
-		file: assetFile(dir, row.path),
 	};
 }
 
@@ -390,7 +391,7 @@ function assetFile(dir: string, storedPath: string): string {
 		realRoot = fs.realpathSync(assets);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-			throw new MissingAssetsFolderError(`The assets folder "${assets}" is missing (the disk may be unmounted); leaving pending deletions in place.`);
+			throw new Error(`The assets folder "${assets}" is missing (the disk may be unmounted); leaving pending deletions in place.`);
 		}
 		throw new Error(`Could not inspect the assets folder "${assets}": ${errorMessage(error)}.`);
 	}
@@ -406,8 +407,6 @@ function assetFile(dir: string, storedPath: string): string {
 	if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
 		throw new Error(`Asset path "${storedPath}" leads outside the assets folder; refusing to use it.`);
 	}
-	const found = fs.lstatSync(file, { throwIfNoEntry: false });
-	if (found?.isSymbolicLink()) throw new Error(`Asset path "${storedPath}" is a symbolic link; refusing to use it.`);
 	return file;
 }
 
@@ -432,7 +431,6 @@ function chronicleFolder(db: DatabaseSync): string {
 
 function requireSource(value: unknown): string {
 	if (typeof value !== "string" || value.trim() === "") throw new Error("file must be a non-empty path to a regular file; nothing was attached.");
-	if (value.includes("\0")) throw new Error("file contains a null byte, so it cannot be a path; nothing was attached.");
 	return value;
 }
 

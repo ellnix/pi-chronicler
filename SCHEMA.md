@@ -18,6 +18,8 @@ and asset files consistent.
 - **project_aliases**: git remotes, folders and other names of a project.
 - **thread_tags**: words to find a thread by.
 - **migrations**: changes made to the schema so far. Of no interest to readers.
+- **pending_deletions**: internal, paths whose asset rows are gone but whose
+  files still need deleting. Never write to it.
 - **thread_search**, **project_search** (and the tables SQLite keeps behind
   them), **stale_threads**, **stale_projects**: internal, kept up to date by
   triggers. Never write to them. You may search with `thread_search MATCH`,
@@ -73,5 +75,6 @@ chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
 
 Backups made before an update still hold a deleted entry or asset: restoring
 one brings those rows back, though the deleted files do not come back. Deleting
-removes rows and files, but old bytes may remain in SQLite's free pages, WAL and
-search index until they are rewritten.
+removes rows and files and overwrites deleted row content in the database, but
+backups and an uncheckpointed WAL can still hold old bytes, and deleted
+headlines may remain in full-text index segments until they are rewritten.
