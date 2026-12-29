@@ -70,3 +70,8 @@ first change it was made for. If that update was tried again later, the newest
 copy ends in `.latest.db`. To restore one, close every session that uses
 chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
 `chronicle.db` with the copy.
+
+Backups made before an update still hold a deleted entry or asset: restoring
+one brings those rows back, though the deleted files do not come back. Deleting
+removes rows and files, but old bytes may remain in SQLite's free pages, WAL and
+search index until they are rewritten.
