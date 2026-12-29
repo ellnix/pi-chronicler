@@ -82,7 +82,7 @@ describe("migrate", () => {
 			`CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent_id INTEGER REFERENCES parent(id));
 				INSERT INTO child VALUES (99)`,
 		);
-		expect(() => migrate(db, [breaking])).toThrow("broken references: child row 1 to parent");
+		expect(() => migrate(db, [breaking])).toThrow("it breaks 1 references from child to parent");
 	});
 
 	test("leaves a database alone that newer code has migrated", () => {
@@ -90,6 +90,25 @@ describe("migrate", () => {
 		migrate(db, [first, third]);
 		expect(migrate(db, [first, second])).toEqual([]);
 		expect(unknownMigrations(db, [first, second])).toEqual([third.name]);
+	});
+
+	test("counts broken references, as rebuilding a table renumbers its rows", () => {
+		const setUp = migration(
+			first.name,
+			"CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent_id REFERENCES parent(id)); INSERT INTO parent VALUES (1), (2)",
+		);
+		const rebuild = (rows: string) =>
+			migration(second.name, `CREATE TABLE new (parent_id REFERENCES parent(id)); ${rows}; DROP TABLE child; ALTER TABLE new RENAME TO child`);
+		const withOneBroken = () => {
+			const db = memoryDatabase();
+			migrate(db, [setUp]);
+			db.exec("PRAGMA foreign_keys = OFF; INSERT INTO child (rowid, parent_id) VALUES (3, 1), (7, 99); PRAGMA foreign_keys = ON");
+			return db;
+		};
+		const faithful = rebuild("INSERT INTO new SELECT parent_id FROM child ORDER BY rowid");
+		expect(migrate(withOneBroken(), [setUp, faithful])).toEqual([second.name]);
+		const breaking = rebuild("INSERT INTO new (rowid, parent_id) VALUES (7, 98), (8, 99)");
+		expect(() => migrate(withOneBroken(), [setUp, breaking])).toThrow("it breaks 1 references");
 	});
 
 	test("runs despite references that were broken before it", () => {

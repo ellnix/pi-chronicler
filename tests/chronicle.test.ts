@@ -51,7 +51,43 @@ describe("write", () => {
 	});
 });
 
+describe("read", () => {
+	test("cannot write, and leaves writing possible", async () => {
+		const { chronicle } = await memoryChronicle();
+		expect(() => chronicle.read((db) => createProject(db))).toThrow("readonly");
+		chronicle.write((db) => createProject(db));
+		expect(projects(chronicle)).toHaveLength(1);
+	});
+
+	test("refuses an iterator, which would outlive it", async () => {
+		const { chronicle } = await memoryChronicle();
+		expect(() => chronicle.read((db) => db.prepare("SELECT 1").iterate())).toThrow("not an iterator");
+	});
+});
+
+const openAndWrite = fileURLToPath(new URL("helpers/open-and-write.ts", import.meta.url));
+const inOtherProcess = (dir: string, name: string, start = 0) =>
+	promisify(execFile)(process.execPath, [openAndWrite, dir, name, String(start)]);
+
 describe("openChronicle", () => {
+	test("twice in one process leaves the first one safe from other processes", async () => {
+		const dir = temporaryDir();
+		const first = await openChronicle({ dir });
+		first.write((db) => createProject(db, { name: "a" }));
+		(await openChronicle({ dir })).close();
+		// The last to close removes the -wal, which must not be this one.
+		await inOtherProcess(dir, "b");
+		expect(fs.existsSync(path.join(dir, "chronicle.db-wal"))).toBe(true);
+		first.write((db) => createProject(db, { name: "c" }));
+		await inOtherProcess(dir, "d");
+		first.close();
+
+		const again = await openChronicle({ dir });
+		expect(projects(again).map((row) => row.name)).toEqual(["a", "b", "c", "d"]);
+		expect(again.read((db) => db.prepare("PRAGMA integrity_check").get())).toEqual({ integrity_check: "ok" });
+		again.close();
+	});
+
 	test("finds what was written before", async () => {
 		const dir = temporaryDir();
 		const first = await openChronicle({ dir });
@@ -76,6 +112,18 @@ describe("openChronicle", () => {
 		expect(mode(backups)).toBe(0o700);
 		expect(mode(path.join(backups, `before_${later.name}.db`))).toBe(0o600);
 		chronicle.close();
+	});
+
+	test("closes a database to others that was open to them, and adds no rights", async () => {
+		const dir = temporaryDir();
+		const file = path.join(dir, "chronicle.db");
+		(await openChronicle({ dir })).close();
+		fs.chmodSync(file, 0o644);
+		(await openChronicle({ dir })).close();
+		expect(mode(file)).toBe(0o600);
+		fs.chmodSync(file, 0o444);
+		await openChronicle({ dir }).then((chronicle) => chronicle.close(), () => {});
+		expect(mode(file)).toBe(0o400);
 	});
 
 	test("explains when another session keeps the chronicle locked", async () => {
@@ -121,41 +169,61 @@ describe("an update", () => {
 		expect(Number((await run).stdout)).toBe((await loadMigrations(migrationsDir)).length);
 	});
 
-	test("backs up first, and once however often it fails", async () => {
-		const dir = temporaryDir();
-		const old = await openChronicle({ dir });
-		const project = old.write((db) => createProject(db));
+	describe("backs up first", () => {
 		const failing = { ...later, up: (db: DatabaseSync) => db.exec("DELETE FROM projects; SELECT nonsense") };
-		const migrations = [...(await loadMigrations(migrationsDir)), failing];
-		for (let attempt = 0; attempt < 2; attempt++) await expect(openChronicle({ dir, migrations })).rejects.toThrow("nonsense");
+		const backup = (dir: string, end = "") => path.join(dir, "backups", `before_${later.name}${end}.db`);
+		const projectsIn = (file: string) => connect(file, { readOnly: true }).prepare("SELECT * FROM projects").all();
 
-		expect(projects(old)).toEqual([project]);
-		old.close();
-		expect(fs.readdirSync(path.join(dir, "backups"))).toEqual([`before_${later.name}.db`]);
-		const backup = connect(path.join(dir, "backups", `before_${later.name}.db`), { readOnly: true });
-		expect(backup.prepare("SELECT * FROM projects").all()).toEqual([project]);
-	});
+		async function failToUpdate(dir: string) {
+			const migrations = [...(await loadMigrations(migrationsDir)), failing];
+			await expect(openChronicle({ dir, migrations })).rejects.toThrow("nonsense");
+		}
 
-	test("does not run without a backup, nor leave half of one", async () => {
-		const dir = temporaryDir();
-		(await openChronicle({ dir })).close();
-		const backups = path.join(dir, "backups");
-		// A folder by the name the backup needs makes the last step of it fail.
-		fs.mkdirSync(path.join(backups, `before_${later.name}.db`, "in the way"), { recursive: true });
-		await expect(openChronicle({ dir, migrations: await withLater() })).rejects.toThrow();
-		expect(fs.readdirSync(backups)).toEqual([`before_${later.name}.db`]);
-		const old = await openChronicle({ dir });
-		expect(projects(old)).toEqual([]);
-		old.close();
+		async function chronicleWithProject(dir: string) {
+			const chronicle = await openChronicle({ dir });
+			const project = chronicle.write((db) => createProject(db));
+			chronicle.close();
+			return project;
+		}
+
+		test("and changes nothing if it fails", async () => {
+			const dir = temporaryDir();
+			const project = await chronicleWithProject(dir);
+			await failToUpdate(dir);
+			expect(projectsIn(backup(dir))).toEqual([project]);
+			expect(projectsIn(path.join(dir, "chronicle.db"))).toEqual([project]);
+		});
+
+		test("at most twice, never replacing the first with a later one", async () => {
+			const dir = temporaryDir();
+			const lost = await chronicleWithProject(dir);
+			await failToUpdate(dir);
+			for (const file of fs.readdirSync(dir)) if (file.startsWith("chronicle.db")) fs.rmSync(path.join(dir, file));
+			const anew = await chronicleWithProject(dir);
+			for (let attempt = 0; attempt < 3; attempt++) await failToUpdate(dir);
+
+			expect(projectsIn(backup(dir))).toEqual([lost]);
+			expect(projectsIn(backup(dir, ".latest"))).toEqual([anew]);
+			expect(fs.readdirSync(path.join(dir, "backups"))).toHaveLength(2);
+		});
+
+		test("and does not run without one, nor leave half of one", async () => {
+			const dir = temporaryDir();
+			const project = await chronicleWithProject(dir);
+			// Folders by the names the backup needs make the last step of it fail.
+			for (const end of ["", ".latest"]) fs.mkdirSync(path.join(backup(dir, end), "in the way"), { recursive: true });
+			await expect(openChronicle({ dir, migrations: await withLater() })).rejects.toThrow();
+			expect(fs.readdirSync(path.join(dir, "backups"))).toHaveLength(2);
+			expect(projectsIn(path.join(dir, "chronicle.db"))).toEqual([project]);
+		});
 	});
 });
 
 test("sessions starting at the same moment share one new database", async () => {
 	const dir = temporaryDir();
-	const script = fileURLToPath(new URL("helpers/open-and-write.ts", import.meta.url));
 	const names = Array.from({ length: 8 }, (_, i) => `project ${i}`);
-	const start = String(Date.now() + 700);
-	await Promise.all(names.map((name) => promisify(execFile)(process.execPath, [script, dir, name, start])));
+	const start = Date.now() + 700;
+	await Promise.all(names.map((name) => inOtherProcess(dir, name, start)));
 
 	const chronicle = await openChronicle({ dir });
 	expect(projects(chronicle).map((row) => row.name)).toEqual(names);

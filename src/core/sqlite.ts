@@ -3,7 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 const SQLITE_BUSY = 5;
 
 export function isBusy(error: unknown): boolean {
-	return (error as { errcode?: number } | null)?.errcode === SQLITE_BUSY;
+	// The low byte is the kind of error, the rest a detail of it.
+	return ((error as { errcode?: number } | null)?.errcode ?? 0) % 256 === SQLITE_BUSY;
 }
 
 /**
@@ -16,6 +17,11 @@ export function refuseAsync(result: unknown): void {
 	throw new Error("it is async, so it would outlive the transaction it runs in");
 }
 
+/** Rows read one by one would be read after the transaction, and block others until then. */
+function refuseIterator(result: unknown): void {
+	if (typeof (result as Iterator<unknown> | null)?.next === "function") throw new Error("Return rows, not an iterator over them.");
+}
+
 /** Undoes everything if `work` throws. Cannot be nested. */
 export function transaction<T>(db: DatabaseSync, begin: "BEGIN" | "BEGIN IMMEDIATE", work: () => T): T {
 	if (db.isTransaction) throw new Error("A read or write is already under way; use the database it was given.");
@@ -23,6 +29,7 @@ export function transaction<T>(db: DatabaseSync, begin: "BEGIN" | "BEGIN IMMEDIA
 	try {
 		const result = work();
 		refuseAsync(result);
+		refuseIterator(result);
 		db.exec("COMMIT");
 		return result;
 	} catch (error) {

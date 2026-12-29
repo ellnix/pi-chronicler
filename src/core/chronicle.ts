@@ -45,9 +45,16 @@ export class Chronicle {
 		this.#migrations = migrations;
 	}
 
-	/** Everything `work` reads is from the same moment. */
+	/** Everything `work` reads is from the same moment. It cannot write. */
 	read<T>(work: Work<T>): T {
-		return this.#run("BEGIN", work);
+		return this.#run("BEGIN", (db) => {
+			db.exec("PRAGMA query_only = ON");
+			try {
+				return work(db);
+			} finally {
+				db.exec("PRAGMA query_only = OFF");
+			}
+		});
 	}
 
 	/** All that `work` writes is kept, or none if it throws. */
@@ -97,9 +104,23 @@ export async function openChronicle(options: OpenOptions = {}): Promise<Chronicl
 	}
 }
 
-/** Empty, for SQLite to fill. Its -wal and -shm files take on the same mode. */
+/**
+ * Creates the file empty, for SQLite to fill. Its -wal and -shm files take on
+ * the same mode.
+ *
+ * Never opens a file that exists. Closing it would drop every lock this
+ * process has on it (POSIX), including those SQLite holds for a chronicle that
+ * is already open, and another session could then delete the log that one is
+ * still writing to. Changing the mode opens nothing.
+ */
 function createPrivateFile(file: string): void {
-	fs.closeSync(fs.openSync(file, "a", 0o600));
+	try {
+		fs.closeSync(fs.openSync(file, "wx", 0o600));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		const { mode, uid } = fs.statSync(file);
+		if (mode & 0o077 && uid === process.getuid?.()) fs.chmodSync(file, mode & 0o700);
+	}
 }
 
 function explainBusy<T>(work: () => T): T {
@@ -132,12 +153,16 @@ async function useWriteAheadLog(db: DatabaseSync): Promise<void> {
 /**
  * Copies the database through a connection of its own, as the one that holds
  * the lock is in a transaction, where VACUUM is not allowed. The copy gets its
- * name only once complete. Retrying a failed update replaces it.
+ * name only once complete.
+ *
+ * The first copy made for an update is never replaced: the database may have
+ * been lost and started anew since. Later ones replace only each other.
  */
 function backup(file: string, firstPending: string): void {
 	const dir = path.join(path.dirname(file), "backups");
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const target = path.join(dir, `before_${firstPending}.db`);
+	const first = path.join(dir, `before_${firstPending}.db`);
+	const target = fs.existsSync(first) ? path.join(dir, `before_${firstPending}.latest.db`) : first;
 	const partial = `${target}.partial`;
 	fs.rmSync(partial, { force: true });
 	const source = new DatabaseSync(file, { readOnly: true });
