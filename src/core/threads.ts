@@ -140,7 +140,12 @@ function normaliseTag(raw: string): string {
 	if (typeof raw !== "string") throw new Error(`Each tag must be a word, not ${String(raw)}; nothing was changed.`);
 	let tag = "";
 	// Programming-language signs get words, so C++, C# and C stay distinct.
-	const readable = raw.toLowerCase().replace(/\+/g, "-plus-").replace(/#/g, "-sharp-");
+	// A leading # is a hashtag, only a separator; c# and f# name a language.
+	const readable = raw
+		.toLowerCase()
+		.replace(/\+/g, "-plus-")
+		.replace(/([a-z])#/g, "$1-sharp-")
+		.replace(/#/g, "-");
 	for (const char of readable.normalize("NFD").replace(/\p{M}/gu, "")) {
 		if (/^[a-z0-9]$/.test(char)) tag += char;
 		else if (/\p{L}|\p{N}/u.test(char)) {

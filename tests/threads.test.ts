@@ -55,6 +55,18 @@ describe("createThread", () => {
 		expect(tags(db, thread.id)).toEqual(["c", "c-plus-plus", "c-sharp"]);
 	});
 
+	test("a leading # separates, while c# and f# name the language", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		const thread = chronicle.write((given) =>
+			createThread(given, input(project.id, { tags: ["#Front End", "#frontend", "#42", "C#", "f#"] })),
+		);
+		expect(thread.tags).toEqual(["42", "c-sharp", "f-sharp", "front-end", "frontend"]);
+		expect(tags(db, thread.id)).toEqual(["42", "c-sharp", "f-sharp", "front-end", "frontend"]);
+		const matched = chronicle.write((given) => updateThread(given, thread.id, { tags: ["Front End"] }));
+		expect(matched.tags).toEqual(["front-end"]);
+	});
+
 	test("refuses a summary that is not text, on create and update", async () => {
 		const { chronicle, db } = await memoryChronicle();
 		const project = createProject(db);
