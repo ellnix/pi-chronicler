@@ -67,6 +67,22 @@ describe("searchThreads", () => {
 		expect(threadsFor(db, "sync offline")).toEqual([both.id, titled.id, mentioned.id]);
 	});
 
+	test("puts a match in the tags before one in the summary, and that before one in a headline", async () => {
+		const { db } = await memoryChronicle();
+		const found = [
+			["sync", "x", "x"],
+			["x", "sync", "x"],
+			["x", "x", "sync"],
+		].map(([tag = "", summary = "", headline = ""], i) => {
+			const thread = quietThread(db, { summary });
+			addTag(db, thread, tag);
+			addEntry(db, thread, { headline, local_date: `2026-12-0${i + 1}` });
+			return thread.id;
+		});
+		for (let i = 0; i < 5; i++) quietThread(db);
+		expect(threadsFor(db, "sync")).toEqual(found);
+	});
+
 	test("breaks ties by last activity, then the newest", async () => {
 		const { db } = await memoryChronicle();
 		const threads = ["2026-12-01", "2026-12-03", "2026-12-03"].map((local_date) => {
@@ -302,6 +318,20 @@ describe("the index follows", () => {
 		run(db, "UPDATE threads SET project_id = ? WHERE id = ?", otherProject.id, thread.id);
 		expect(ids(searchThreads(db, { query: "wombat", projectId: otherProject.id }))).toEqual([thread.id]);
 		expectIndexInStep(db);
+	});
+
+	test("a thread to another project without indexing it again for each entry", async () => {
+		const { db } = await memoryChronicle();
+		const { thread, otherProject } = populate(db);
+		db.exec(`
+			CREATE TEMP TABLE indexed (id INTEGER);
+			CREATE TEMP TRIGGER count_indexed AFTER INSERT ON main.stale_threads BEGIN INSERT INTO indexed VALUES (NEW.id); END;
+		`);
+		const indexed = () => db.prepare("SELECT id FROM indexed").all();
+		run(db, "UPDATE threads SET project_id = ? WHERE id = ?", otherProject.id, thread.id);
+		expect(indexed()).toEqual([]);
+		run(db, "UPDATE entries SET headline = 'numbat'");
+		expect(indexed()).toEqual([{ id: thread.id }]);
 	});
 
 	test("a project's text and an alias to another project", async () => {

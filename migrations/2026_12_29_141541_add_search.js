@@ -8,6 +8,9 @@
  * to drop and recreate no more than index_thread or index_project, whichever
  * reads it, and the table's own triggers.
  *
+ * Each entry that changes has its whole thread indexed anew, so changing
+ * thousands of one thread's in a single write, as in merging threads, is slow.
+ *
  * INSERT OR REPLACE fires no trigger for the row it deletes. Taking over an
  * alias or a project's name that way is provided for; replacing an entry by its
  * id with one in another thread is not. ON CONFLICT DO UPDATE is always safe.
@@ -64,7 +67,9 @@ export function up(db) {
 		CREATE TRIGGER entries_inserted AFTER INSERT ON entries BEGIN
 		  INSERT INTO stale_threads VALUES (NEW.thread_id);
 		END;
-		CREATE TRIGGER entries_updated AFTER UPDATE OF id, thread_id, headline ON entries BEGIN
+		-- Moving a thread to another project sets thread_id too, to what it was, in each of its entries.
+		CREATE TRIGGER entries_updated AFTER UPDATE OF id, thread_id, headline ON entries
+		WHEN OLD.id IS NOT NEW.id OR OLD.thread_id IS NOT NEW.thread_id OR OLD.headline IS NOT NEW.headline BEGIN
 		  INSERT INTO stale_threads SELECT OLD.thread_id UNION SELECT NEW.thread_id;
 		END;
 		CREATE TRIGGER entries_deleted AFTER DELETE ON entries BEGIN
