@@ -54,9 +54,6 @@ interface AliasProjectRow extends ProjectRow {
 }
 
 const REMOTE_SCHEMES = new Set(["git", "http", "https", "ssh"]);
-const HOST = "[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?";
-const HOST_REMOTE = new RegExp(`^(?:\\[[0-9a-f:.]+\\]|${HOST})$`);
-const CANONICAL_REMOTE = new RegExp(`^(?:\\[[0-9a-f:.]+\\]|${HOST})(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\s]+){2,}$`);
 
 /** `host/owner/repo`, lowercased, without credentials or `.git`; local paths are null. */
 export function normaliseRemote(url: string): string | null {
@@ -67,6 +64,9 @@ export function normaliseRemote(url: string): string | null {
 }
 
 function normaliseUrl(raw: string): string | null {
+	const afterScheme = raw.slice(raw.indexOf("://") + 3);
+	const delimiter = afterScheme.search(/[/?#]/);
+	if (delimiter >= 0 && afterScheme.slice(delimiter).includes("@")) return null;
 	let parsed: URL;
 	try {
 		parsed = new URL(raw);
@@ -75,24 +75,49 @@ function normaliseUrl(raw: string): string | null {
 	}
 	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
 	if (!REMOTE_SCHEMES.has(scheme)) return null;
-	// A raw slash in a password can move part of the credentials into the path.
 	if (parsed.pathname.includes("@")) return null;
 	return remoteFrom(parsed.hostname, parsed.pathname);
 }
 
 function normaliseScp(raw: string): string | null {
-	const match = /^(?:([^@/\\\s:]+)@)?(\[[^\[\]/\s]+\]|[^@:/\\\s]+):(.+)$/.exec(raw);
+	const match = /^(?:([^@/\\\s:\[\]]+)@)?(\[[^\[\]/\s]+\]|[^@:/\\\s]+):(.+)$/.exec(raw);
 	if (!match) return null;
 	const host = match[2];
 	const repoPath = match[3]?.split(/[?#]/, 1)[0];
-	if (!host || !repoPath || repoPath.includes("@") || repoPath.includes("\\")) return null;
+	if (!host || !repoPath) return null;
+	return remoteFrom(host, repoPath);
+}
+
+function normaliseBareRemote(value: string): string | null {
+	const raw = value.trim();
+	if (raw === "" || raw.includes("@")) return null;
+	if (/^[/.~\\]/.test(raw) || /^[A-Za-z]:[\\/]/.test(raw) || /^file:/i.test(raw)) return null;
+	const slash = raw.indexOf("/");
+	if (slash <= 0) return null;
+	const host = raw.slice(0, slash);
+	const bracketed = host.startsWith("[") && host.endsWith("]");
+	if (/\s/.test(host) || host.includes("\\") || host.includes("?") || host.includes("#")) return null;
+	if (!bracketed && host.includes(":")) return null;
+	const repoPath = raw.slice(slash + 1).split(/[?#]/, 1)[0] ?? "";
+	if (repoPath === "" || repoPath.includes("\\")) return null;
 	return remoteFrom(host, repoPath);
 }
 
 function remoteFrom(host: string, repoPath: string): string | null {
-	const hostname = host.trim().toLowerCase();
-	if (!HOST_REMOTE.test(hostname)) return null;
-	const segments = repoPath.split(/[\\/]+/).filter((segment) => segment !== "");
+	const hostname = normaliseHost(host);
+	if (hostname === null) return null;
+	const segments: string[] = [];
+	for (const part of repoPath.split("/")) {
+		if (part === "") continue;
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(part);
+		} catch {
+			return null;
+		}
+		if (decoded.includes("@") || decoded.includes("/") || decoded.includes("\\")) return null;
+		segments.push(decoded);
+	}
 	if (segments.length < 2) return null;
 	const last = segments[segments.length - 1];
 	if (last === undefined) return null;
@@ -102,48 +127,61 @@ function remoteFrom(host: string, repoPath: string): string | null {
 	return `${hostname}/${segments.join("/")}`.toLowerCase();
 }
 
+function normaliseHost(host: string): string | null {
+	if (host === "" || /[\s/\\@?#]/.test(host)) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(`https://${host}/`);
+	} catch {
+		return null;
+	}
+	if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "" || parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
+		return null;
+	}
+	return parsed.hostname.toLowerCase();
+}
+
 function canonicalRemote(value: string): string | null {
-	const normalised = normaliseRemote(value);
-	if (normalised !== null) return normalised;
-	// Also accept what normaliseRemote returns, for callers that pass stored values back.
-	return CANONICAL_REMOTE.test(value) ? value : null;
+	return normaliseRemote(value) ?? normaliseBareRemote(value);
 }
 
 export function createProject(db: DatabaseSync, input: ProjectInput): Project {
-	if (input.name.trim() === "") throw new Error("A project needs a non-empty name.");
-	const alias = findNameAlias(db, input.name);
+	const name = input.name.trim();
+	if (name === "") throw new Error("A project needs a non-empty name.");
+	const alias = findNameAlias(db, name);
 	if (alias) {
 		throw new Error(
-			`The name "${input.name}" is already a name alias of project "${alias.name}" (id ${alias.project_id}). ` +
+			`The name "${name}" is already a name alias of project "${alias.name}" (id ${alias.project_id}). ` +
 				`Remove that alias first, or choose another name.`,
 		);
 	}
-	const existing = findProjectByName(db, input.name);
+	const existing = findProjectByName(db, name);
 	if (existing) {
 		throw new Error(`A project named "${existing.name}" already exists (id ${existing.id}). Use updateProject to change it, or choose another name.`);
 	}
 	const row = db
 		.prepare("INSERT INTO projects (name, description, private) VALUES (?, ?, ?) RETURNING id, name, description, private")
-		.get(input.name, input.description ?? "", input.private ? 1 : 0) as unknown as ProjectRow;
+		.get(name, input.description ?? "", input.private ? 1 : 0) as unknown as ProjectRow;
 	return toProject(row);
 }
 
 export function updateProject(db: DatabaseSync, id: number, changes: ProjectChanges): Project {
 	const current = requireProject(db, id);
-	const name = changes.name ?? current.name;
+	let name = current.name;
 	if (changes.name !== undefined) {
-		if (changes.name.trim() === "") throw new Error("A project needs a non-empty name.");
-		if (changes.name !== current.name) {
-			const alias = findNameAlias(db, changes.name);
+		name = changes.name.trim();
+		if (name === "") throw new Error("A project needs a non-empty name.");
+		if (name !== current.name) {
+			const alias = findNameAlias(db, name);
 			if (alias && alias.project_id !== id) {
 				throw new Error(
-					`Cannot rename project ${id} to "${changes.name}": that name is already a name alias of project ` +
+					`Cannot rename project ${id} to "${name}": that name is already a name alias of project ` +
 						`"${alias.name}" (id ${alias.project_id}). Remove that alias first, or choose another name.`,
 				);
 			}
-			const existing = findProjectByName(db, changes.name, id);
+			const existing = findProjectByName(db, name, id);
 			if (existing) {
-				throw new Error(`Cannot rename project ${id} to "${changes.name}": project "${existing.name}" (id ${existing.id}) already has that name. Choose another name.`);
+				throw new Error(`Cannot rename project ${id} to "${name}": project "${existing.name}" (id ${existing.id}) already has that name. Choose another name.`);
 			}
 		}
 	}
@@ -167,7 +205,7 @@ export function addAlias(db: DatabaseSync, projectId: number, alias: ProjectAlia
 			);
 		}
 	}
-	const owner = findAliasOwner(db, alias.kind, value);
+	const owner = alias.kind === "path" ? findPathAliasOwner(db, value) : findAliasOwner(db, alias.kind, value);
 	if (owner) {
 		if (owner.project_id === projectId) return { kind: alias.kind, value: owner.value };
 		throw new Error(
@@ -181,8 +219,16 @@ export function addAlias(db: DatabaseSync, projectId: number, alias: ProjectAlia
 
 export function removeAlias(db: DatabaseSync, projectId: number, alias: ProjectAlias): ProjectAlias {
 	const project = requireProject(db, projectId);
-	const value = canonicalAlias(alias.kind, alias.value);
-	const owner = findAliasOwner(db, alias.kind, value);
+	let value: string;
+	let owner: AliasOwnerRow | undefined;
+	if (alias.kind === "path") {
+		const forms = pathAliasForms(alias.value);
+		value = forms.absolute;
+		owner = findPathAliasForRemoval(db, forms);
+	} else {
+		value = canonicalAlias(alias.kind, alias.value);
+		owner = findAliasOwner(db, alias.kind, value);
+	}
 	if (!owner) {
 		throw new Error(`Project "${project.name}" (id ${projectId}) has no ${alias.kind} alias "${value}". Check the alias value; nothing was removed.`);
 	}
@@ -198,7 +244,7 @@ export function removeAlias(db: DatabaseSync, projectId: number, alias: ProjectA
 
 export function matchProject(db: DatabaseSync, { dir, remotes }: MatchInput): ProjectMatch | null {
 	for (const remote of remotes) {
-		const value = canonicalRemote(remote);
+		const value = normaliseRemote(remote);
 		if (value === null) continue;
 		const row = db
 			.prepare(
@@ -260,21 +306,25 @@ function canonicalAlias(kind: AliasKind, value: string): string {
 		}
 		return remote;
 	}
-	if (kind === "path") {
-		const expanded = expandHome(value);
-		if (!path.isAbsolute(expanded)) {
-			throw new Error(
-				"Path aliases must be absolute or start with ~ so they mean the same folder from any working directory. " +
-					"Give an absolute path or ~/... instead.",
-			);
-		}
-		return canonicalPath(expanded);
-	}
+	if (kind === "path") return pathAliasForms(value).canonical;
 	if (kind === "name") {
-		if (value.trim() === "") throw new Error("An alias cannot be empty. Give a non-empty name, remote URL or path.");
-		return value;
+		const name = value.trim();
+		if (name === "") throw new Error("An alias cannot be empty. Give a non-empty name, remote URL or path.");
+		return name;
 	}
 	throw new Error(`Unknown alias kind: ${String(kind)}. Use "remote", "path" or "name".`);
+}
+
+function pathAliasForms(value: string): { absolute: string; canonical: string } {
+	const expanded = expandHome(value);
+	if (!path.isAbsolute(expanded)) {
+		throw new Error(
+			"Path aliases must be absolute or start with ~ so they mean the same folder from any working directory. " +
+				"Give an absolute path or ~/... instead.",
+		);
+	}
+	const absolute = path.resolve(expanded);
+	return { absolute, canonical: canonicalPath(absolute) };
 }
 
 function expandHome(value: string): string {
@@ -285,8 +335,8 @@ function expandHome(value: string): string {
 
 /**
  * Resolves symlinks in the path and its existing parents, keeping any missing
- * tail as given. A folder that was deleted still compares by its last real
- * location, and a dead alias never throws at match time.
+ * or unreadable tail as given. A folder that was deleted still compares by its
+ * last real location, and a dead alias never throws at match time.
  */
 function canonicalPath(target: string): string {
 	const absolute = path.resolve(target);
@@ -296,9 +346,7 @@ function canonicalPath(target: string): string {
 		try {
 			const real = fs.realpathSync(current);
 			return missing.length === 0 ? real : path.join(real, ...missing);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code !== "ENOENT" && code !== "ENOTDIR") return absolute;
+		} catch {
 			const parent = path.dirname(current);
 			if (parent === current) return absolute;
 			missing.unshift(path.basename(current));
@@ -349,6 +397,36 @@ function findAliasOwner(db: DatabaseSync, kind: AliasKind, value: string): Alias
 			 WHERE pa.kind = ? AND ${comparison}`,
 		)
 		.get(kind, value) as AliasOwnerRow | undefined;
+}
+
+function findPathAliasOwner(db: DatabaseSync, canonical: string): AliasOwnerRow | undefined {
+	const rows = db
+		.prepare(
+			`SELECT pa.project_id, pa.value, p.name
+			 FROM project_aliases pa JOIN projects p ON p.id = pa.project_id
+			 WHERE pa.kind = ?
+			 ORDER BY pa.value`,
+		)
+		.all("path") as unknown as AliasOwnerRow[];
+	return rows.find((row) => canonicalPath(row.value) === canonical);
+}
+
+function findPathAliasForRemoval(db: DatabaseSync, forms: { absolute: string; canonical: string }): AliasOwnerRow | undefined {
+	const exact = findAliasOwner(db, "path", forms.absolute) ?? findAliasOwner(db, "path", forms.canonical);
+	if (exact) return exact;
+	const rows = db
+		.prepare(
+			`SELECT pa.project_id, pa.value, p.name
+			 FROM project_aliases pa JOIN projects p ON p.id = pa.project_id
+			 WHERE pa.kind = ?
+			 ORDER BY pa.value`,
+		)
+		.all("path") as unknown as AliasOwnerRow[];
+	return rows.find((row) => {
+		const stored = canonicalPath(row.value);
+		const lexical = path.resolve(row.value);
+		return stored === forms.canonical || stored === forms.absolute || lexical === forms.absolute;
+	});
 }
 
 function requireProject(db: DatabaseSync, id: number): ProjectRow {

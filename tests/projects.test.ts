@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -118,6 +118,26 @@ describe("normaliseRemote", () => {
 		}
 	});
 
+	test("decodes path escapes and puts hosts through the URL parser", () => {
+		const { host, owner, repo } = randomRemote();
+		const spaced = `${host}/${owner}/my repo`;
+		const unicode = `é${faker.string.alphanumeric(6).toLowerCase()}`;
+		expect(normaliseRemote(`https://${host}/${owner}/my%20repo`)).toBe(spaced);
+		expect(normaliseRemote(`git@${host}:${owner}/my repo`)).toBe(spaced);
+		expect(normaliseRemote(`https://${host}/${owner}/${unicode}`)).toBe(`${host}/${owner}/${unicode}`);
+		expect(normaliseRemote(`git@${host}:${owner}/${unicode}`)).toBe(`${host}/${owner}/${unicode}`);
+		for (const bad of [
+			`https://${host}/${owner}/bad%ZZrepo`,
+			`https://${host}/${owner}/a%2Fb`,
+			`https://${host}/${owner}/a%5Cb`,
+			`https://${host}/${owner}/a%40b`,
+		]) {
+			expect(normaliseRemote(bad), bad).toBeNull();
+		}
+		expect(normaliseRemote(`git@[0:0:0:0:0:0:0:1]:${owner}/${repo}`)).toBe(`[::1]/${owner}/${repo}`);
+		expect(normaliseRemote(`ssh://[0:0:0:0:0:0:0:1]/${owner}/${repo}`)).toBe(`[::1]/${owner}/${repo}`);
+	});
+
 	test("drops credentials, queries and fragments, and never guesses at malformed URLs", () => {
 		const { host, owner, repo, key } = randomRemote();
 		const user = faker.string.alphanumeric(12);
@@ -141,6 +161,8 @@ describe("normaliseRemote", () => {
 			`https://${user}:123/${token}@${host}/${owner}/${repo}`,
 			`https://${user}:p/${token}@${host}/${owner}/${repo}`,
 			`ssh://${user}:${token}#x@${host}/${owner}/${repo}`,
+			`https://tokhead/abc/def#x@${host}/${owner}/${repo}`,
+			`https://tokhead/abc/def?x@${host}/${owner}/${repo}`,
 		];
 		for (const url of malformed) {
 			expect(() => normaliseRemote(url)).not.toThrow();
@@ -162,9 +184,14 @@ describe("normaliseRemote", () => {
 			`C:/${repo}/nested`,
 			`file:///srv/${repo}`,
 			`file://${host}/srv/${repo}`,
+			`file:/srv/${repo}`,
+			`ftp://${host}/${owner}/${repo}`,
 			`https://${host}`,
 			`https://${host}/${owner}`,
 			`${host}:`,
+			`git@${host}:${owner}/bad@repo`,
+			`git@${host}:${owner}/bad\\repo`,
+			`[git@${host}:22]:${owner}/${repo}`,
 		]) {
 			expect(normaliseRemote(value), value).toBeNull();
 		}
@@ -228,6 +255,19 @@ describe("projects and aliases", () => {
 		const below = path.join(os.homedir(), `chronicler-test-${faker.string.alphanumeric(10)}`, "below");
 		const match = matchProject(db, { dir: below, remotes: [] });
 		expect(match).toMatchObject({ project: { id: project.id }, alias: { kind: "path", value: added.value } });
+		expect(matchProject(db, { dir: "~", remotes: [] })?.project.id).toBe(project.id);
+		expect(matchProject(db, { dir: `~/sub-${faker.string.alphanumeric(8)}`, remotes: [] })?.project.id).toBe(project.id);
+	});
+
+	test("expands ~ in the directory passed to matchProject too", async () => {
+		const { db } = await memoryChronicle();
+		const project = newProject(db);
+		const name = `project-${faker.string.alphanumeric(8)}`;
+		const added = addAlias(db, project.id, { kind: "path", value: `~/${name}` });
+		expect(matchProject(db, { dir: `~/${name}/child`, remotes: [] })).toEqual({
+			project: expect.objectContaining({ id: project.id }),
+			alias: added,
+		});
 	});
 
 	test("stores remote aliases normalised, drops credentials, and removes by any URL form", async () => {
@@ -262,6 +302,25 @@ describe("projects and aliases", () => {
 		expect(message).not.toContain(secret);
 	});
 
+	test("normalises bare host/owner/repo aliases too, dropping .git and queries", async () => {
+		const { db } = await memoryChronicle();
+		const project = newProject(db);
+		const { host, owner, repo, key } = randomRemote();
+		const secret = faker.string.alphanumeric(20);
+		const upperOwner = owner.toUpperCase();
+		const upperRepo = repo.toUpperCase();
+		const added = addAlias(db, project.id, { kind: "remote", value: `${host.toUpperCase()}/${upperOwner}/${upperRepo}.git` });
+		expect(added).toEqual({ kind: "remote", value: key });
+		expect(addAlias(db, project.id, { kind: "remote", value: `${host}/${owner}/${repo}/` })).toEqual(added);
+		const queried = addAlias(db, project.id, {
+			kind: "remote",
+			value: `${host}/${owner}/${faker.string.alphanumeric(8)}?private_token=${secret}`,
+		});
+		expect(queried.value).not.toContain(secret);
+		expect(queried.value).not.toContain("?");
+		expect(matchProject(db, { dir: fs.realpathSync(temporaryDir()), remotes: [`git@${host}:${owner}/${repo}.git`] })?.project.id).toBe(project.id);
+	});
+
 	test("keeps name aliases and project names from colliding in either direction", async () => {
 		const { db } = await memoryChronicle();
 		const first = newProject(db);
@@ -276,6 +335,38 @@ describe("projects and aliases", () => {
 
 		expect(addAlias(db, first.id, { kind: "name", value: aliasName.toLowerCase() })).toEqual({ kind: "name", value: aliasName });
 		expect(removeAlias(db, first.id, { kind: "name", value: aliasName.toLowerCase() })).toEqual({ kind: "name", value: aliasName });
+	});
+
+	test("trims project names and name aliases before checking and storing", async () => {
+		const { db } = await memoryChronicle();
+		const base = `Name-${faker.string.alphanumeric(10)}`;
+		const first = createProject(db, { name: `  ${base}  `, description: "x" });
+		expect(first.name).toBe(base);
+		expect(() => createProject(db, { name: ` ${base.toUpperCase()} `, description: "x" })).toThrow(first.name);
+		const second = newProject(db);
+		expect(() => addAlias(db, second.id, { kind: "name", value: ` ${base} ` })).toThrow(first.name);
+		const aliasName = `Alias-${faker.string.alphanumeric(10)}`;
+		const added = addAlias(db, second.id, { kind: "name", value: `  ${aliasName}  ` });
+		expect(added).toEqual({ kind: "name", value: aliasName });
+		expect(removeAlias(db, second.id, { kind: "name", value: ` ${aliasName} ` })).toEqual(added);
+	});
+
+	test("errors on duplicate project names with the existing project's name", async () => {
+		const { db } = await memoryChronicle();
+		const first = createProject(db, { name: `Dup-${faker.string.alphanumeric(10)}`, description: "one" });
+		expect(() => createProject(db, { name: first.name.toUpperCase(), description: "two" })).toThrow(first.name);
+		const second = newProject(db);
+		expect(() => updateProject(db, second.id, { name: first.name.toUpperCase() })).toThrow(first.name);
+	});
+
+	test("lets a project take its own alias as its name, and its own name as a name alias", async () => {
+		const { db } = await memoryChronicle();
+		const project = newProject(db);
+		const aliasName = `Own-${faker.string.alphanumeric(10)}`;
+		addAlias(db, project.id, { kind: "name", value: aliasName });
+		expect(updateProject(db, project.id, { name: ` ${aliasName} ` }).name).toBe(aliasName);
+		const second = newProject(db);
+		expect(addAlias(db, second.id, { kind: "name", value: ` ${second.name} ` })).toEqual({ kind: "name", value: second.name });
 	});
 
 	test("errors on removing an alias that does not exist or belongs to another project", async () => {
@@ -346,6 +437,9 @@ describe("matchProject", () => {
 		for (const near of [`https://${host}/${owner}/${repo}-extra`, `https://${host}/${owner}/${repo}/sub`]) {
 			expect(matchProject(db, { dir: outside, remotes: [near] })).toBeNull();
 		}
+		const relativeProject = newProject(db);
+		addAlias(db, relativeProject.id, { kind: "remote", value: "vendor/libs/thing" });
+		expect(matchProject(db, { dir: outside, remotes: ["vendor/libs/thing"] })).toBeNull();
 	});
 
 	test("matches nested path aliases by segment, most specific first, and root covers everything", async () => {
@@ -401,6 +495,57 @@ describe("matchProject", () => {
 		const dead = seedProject(db);
 		addAlias(db, dead.id, { kind: "path", value: path.join(root, `gone-${faker.string.alphanumeric(8)}`) });
 		expect(matchProject(db, { dir: path.join(real, "sub"), remotes: [] })?.project.id).toBe(viaLink.id);
+	});
+
+	test("keeps a moved path alias removable and detects it through the new folder too", async () => {
+		const { db } = await memoryChronicle();
+		const root = fs.realpathSync(temporaryDir());
+		const oldFolder = path.join(root, "old");
+		fs.mkdirSync(oldFolder);
+		const first = newProject(db);
+		const second = newProject(db);
+		const added = addAlias(db, first.id, { kind: "path", value: oldFolder });
+		const newFolder = path.join(root, "new");
+		fs.renameSync(oldFolder, newFolder);
+		fs.symlinkSync(newFolder, oldFolder, "dir");
+
+		expect(matchProject(db, { dir: path.join(oldFolder, "sub"), remotes: [] })).toMatchObject({
+			project: { id: first.id },
+			alias: { kind: "path", value: added.value },
+		});
+		expect(() => addAlias(db, second.id, { kind: "path", value: oldFolder })).toThrow(first.name);
+		expect(() => addAlias(db, second.id, { kind: "path", value: newFolder })).toThrow(first.name);
+		expect(addAlias(db, first.id, { kind: "path", value: oldFolder })).toEqual(added);
+		expect(removeAlias(db, first.id, { kind: "path", value: oldFolder })).toEqual(added);
+		expect(matchProject(db, { dir: path.join(oldFolder, "sub"), remotes: [] })).toBeNull();
+
+		const otherRoot = fs.realpathSync(temporaryDir());
+		const otherOld = path.join(otherRoot, "old");
+		fs.mkdirSync(otherOld);
+		const third = newProject(db);
+		addAlias(db, third.id, { kind: "path", value: otherOld });
+		const otherNew = path.join(otherRoot, "new");
+		fs.renameSync(otherOld, otherNew);
+		fs.symlinkSync(otherNew, otherOld, "dir");
+		expect(removeAlias(db, third.id, { kind: "path", value: otherNew })).toEqual({ kind: "path", value: otherOld });
+	});
+
+	test("resolves symlinks above an unreadable folder", async () => {
+		const { db } = await memoryChronicle();
+		const root = fs.realpathSync(temporaryDir());
+		const real = path.join(root, `real-${faker.string.alphanumeric(8)}`);
+		const locked = path.join(real, "locked");
+		fs.mkdirSync(locked, { recursive: true });
+		const link = path.join(root, `link-${faker.string.alphanumeric(8)}`);
+		fs.symlinkSync(real, link, "dir");
+		const project = seedProject(db);
+		addAlias(db, project.id, { kind: "path", value: link });
+		fs.chmodSync(locked, 0o000);
+		try {
+			expect(matchProject(db, { dir: path.join(link, "locked", "inside"), remotes: [] })?.project.id).toBe(project.id);
+		} finally {
+			fs.chmodSync(locked, 0o755);
+		}
 	});
 
 	test("refuses an ambiguous real folder claimed by two projects", async () => {
@@ -506,20 +651,76 @@ describe("readRemotes", () => {
 		);
 	});
 
+	test("reads remotes with a partial-clone filter suffix", () => {
+		const dir = path.join(temporaryDir(), "repo");
+		initRepo(dir);
+		const { host, owner, repo } = randomRemote();
+		const url = `https://${host}/${owner}/${repo}.git`;
+		git(dir, ["remote", "add", "origin", url]);
+		git(dir, ["config", "remote.origin.partialclonefilter", "blob:none"]);
+		expect(readRemotes(dir)).toEqual([url]);
+	});
+
+	test("lists one fetch URL per remote when a remote has two URLs", () => {
+		const dir = path.join(temporaryDir(), "repo");
+		initRepo(dir);
+		const { host, owner, repo } = randomRemote();
+		const first = `https://${host}/${owner}/${repo}.git`;
+		const second = `https://${host}/${owner}/second-${faker.string.alphanumeric(8)}.git`;
+		git(dir, ["remote", "add", "origin", first]);
+		git(dir, ["remote", "set-url", "--add", "origin", second]);
+		expect(readRemotes(dir)).toEqual([first]);
+	});
+
 	test(
-		"gives up on a git that hangs",
+		"throws on a git that hangs instead of pretending there are no remotes",
 		() => {
 			const bin = temporaryDir();
 			const fakeGit = path.join(bin, "git");
 			fs.writeFileSync(fakeGit, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
 			const started = Date.now();
 			withEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` }, () => {
-				expect(readRemotes(temporaryDir())).toEqual([]);
+				expect(() => readRemotes(temporaryDir())).toThrow(/Could not read this folder's git remotes/);
 			});
 			expect(Date.now() - started).toBeLessThan(5000);
 		},
 		10_000,
 	);
+
+	test("throws a fixed error for a broken repository config without leaking git output", () => {
+		const dir = path.join(temporaryDir(), "repo");
+		initRepo(dir);
+		const secret = faker.string.alphanumeric(20);
+		fs.writeFileSync(path.join(dir, ".git", "config"), `[bad\n# ${secret}\n`);
+		let error: unknown;
+		try {
+			readRemotes(dir);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toBeInstanceOf(Error);
+		const message = (error as Error).message;
+		expect(message).toMatch(/Could not read this folder's git remotes/);
+		expect(message).not.toContain(secret);
+		expect((error as Error).cause).toBeUndefined();
+	});
+
+	test("does not let git's stderr reach the terminal", () => {
+		const bin = temporaryDir();
+		const marker = `SECRET-${faker.string.alphanumeric(20)}`;
+		const fakeGit = path.join(bin, "git");
+		fs.writeFileSync(fakeGit, `#!/bin/sh\necho "${marker}" >&2\nexit 1\n`, { mode: 0o755 });
+		const moduleUrl = new URL("../src/core/git.ts", import.meta.url).href;
+		const script = `import { readRemotes } from ${JSON.stringify(moduleUrl)}; try { readRemotes(process.argv[1]); } catch {}`;
+		const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, temporaryDir()], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		expect(result.status).toBe(0);
+		expect(result.stdout).not.toContain(marker);
+		expect(result.stderr).not.toContain(marker);
+	});
 
 	test("finds the same repository through a clone and a worktree", async () => {
 		const { chronicle, db } = await memoryChronicle();
