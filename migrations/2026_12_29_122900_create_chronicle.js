@@ -60,7 +60,7 @@ export function up(db) {
 		CREATE INDEX entries_thread ON entries(thread_id, project_id, local_date);
 
 		CREATE TABLE assets (
-		  id INTEGER PRIMARY KEY,
+		  id INTEGER PRIMARY KEY AUTOINCREMENT,
 		  entry_id INTEGER NOT NULL REFERENCES entries(id),
 		  type TEXT NOT NULL CHECK (type IN ('image', 'video', 'document', 'text')),
 		  path TEXT NOT NULL UNIQUE CHECK (path GLOB 'assets/*' AND path NOT GLOB '*..*'),  -- relative to the database's folder
