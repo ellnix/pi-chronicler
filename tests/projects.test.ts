@@ -163,6 +163,7 @@ describe("normaliseRemote", () => {
 			`ssh://${user}:${token}#x@${host}/${owner}/${repo}`,
 			`https://tokhead/abc/def#x@${host}/${owner}/${repo}`,
 			`https://tokhead/abc/def?x@${host}/${owner}/${repo}`,
+			`user:to/k#x@${host}/${owner}/${repo}`,
 		];
 		for (const url of malformed) {
 			expect(() => normaliseRemote(url)).not.toThrow();
@@ -319,6 +320,41 @@ describe("projects and aliases", () => {
 		expect(queried.value).not.toContain(secret);
 		expect(queried.value).not.toContain("?");
 		expect(matchProject(db, { dir: fs.realpathSync(temporaryDir()), remotes: [`git@${host}:${owner}/${repo}.git`] })?.project.id).toBe(project.id);
+	});
+
+	test("removes the exact stored remote alias first, even when its stored form normalises elsewhere", async () => {
+		const { db } = await memoryChronicle();
+		const project = newProject(db);
+		const { host, owner, repo, key } = randomRemote();
+		const first = addAlias(db, project.id, { kind: "remote", value: `https://${host}/${owner}/${repo}` });
+		expect(first.value).toBe(key);
+		const second = addAlias(db, project.id, { kind: "remote", value: `https://${host}/${owner}/${repo}.git.git` });
+		expect(second.value).toBe(`${key}.git`);
+		expect(removeAlias(db, project.id, second)).toEqual(second);
+		expect(db.prepare("SELECT value FROM project_aliases WHERE kind = ?").all("remote")).toEqual([{ value: first.value }]);
+
+		for (const encoded of ["a%2520b", "a%23b"]) {
+			const added = addAlias(db, project.id, { kind: "remote", value: `https://${host}/${owner}/${encoded}` });
+			expect(removeAlias(db, project.id, added)).toEqual(added);
+		}
+	});
+
+	test("refuses local paths, password fragments and unsupported schemes as remote aliases", async () => {
+		const { db } = await memoryChronicle();
+		const project = newProject(db);
+		const { host, owner, repo } = randomRemote();
+		const token = faker.string.alphanumeric(16);
+		const inputs = [
+			`/srv/a/${token}`,
+			`../a/b/${token}`,
+			`~/a/b/${token}`,
+			`tok/a/b#x@${host}/${owner}/${repo}`,
+			`ftp://${host}/${owner}/${repo}`,
+		];
+		for (const value of inputs) {
+			expect(() => addAlias(db, project.id, { kind: "remote", value }), value).toThrow(/remote URL/);
+		}
+		expect(db.prepare("SELECT count(*) AS n FROM project_aliases").get()).toEqual({ n: 0 });
 	});
 
 	test("keeps name aliases and project names from colliding in either direction", async () => {
@@ -548,6 +584,33 @@ describe("matchProject", () => {
 		}
 	});
 
+	test("removes each stored path alias by its own value when one now links to the other", async () => {
+		for (const removeFirst of ["a", "b"] as const) {
+			const { db } = await memoryChronicle();
+			const root = fs.realpathSync(temporaryDir());
+			const dirA = path.join(root, "a");
+			const dirB = path.join(root, "b");
+			fs.mkdirSync(dirA);
+			fs.mkdirSync(dirB);
+			const projectA = newProject(db);
+			const projectB = newProject(db);
+			const addedA = addAlias(db, projectA.id, { kind: "path", value: dirA });
+			const addedB = addAlias(db, projectB.id, { kind: "path", value: dirB });
+			fs.rmdirSync(dirA);
+			fs.symlinkSync(dirB, dirA, "dir");
+
+			expect(() => matchProject(db, { dir: path.join(dirB, "sub"), remotes: [] })).toThrow(projectA.name);
+			expect(() => matchProject(db, { dir: path.join(dirB, "sub"), remotes: [] })).toThrow(projectB.name);
+			if (removeFirst === "a") {
+				expect(removeAlias(db, projectA.id, addedA)).toEqual(addedA);
+				expect(matchProject(db, { dir: path.join(dirB, "sub"), remotes: [] })?.project.id).toBe(projectB.id);
+			} else {
+				expect(removeAlias(db, projectB.id, addedB)).toEqual(addedB);
+				expect(matchProject(db, { dir: path.join(dirB, "sub"), remotes: [] })?.project.id).toBe(projectA.id);
+			}
+		}
+	});
+
 	test("refuses an ambiguous real folder claimed by two projects", async () => {
 		const { db } = await memoryChronicle();
 		const root = fs.realpathSync(temporaryDir());
@@ -621,6 +684,19 @@ describe("readRemotes", () => {
 
 		withEnv({ PATH: temporaryDir() }, () => {
 			expect(readRemotes(folder)).toEqual([]);
+		});
+	});
+
+	test("recognises a non-repository only when git runs in the C locale", () => {
+		const bin = temporaryDir();
+		const fakeGit = path.join(bin, "git");
+		fs.writeFileSync(
+			fakeGit,
+			`#!/bin/sh\nif [ "$LC_ALL" = "C" ]; then echo "fatal: not a git repository" >&2; else echo "fatal: pas un depot git" >&2; fi\nexit 128\n`,
+			{ mode: 0o755 },
+		);
+		withEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`, LC_ALL: "fr_FR.UTF-8" }, () => {
+			expect(readRemotes(temporaryDir())).toEqual([]);
 		});
 	});
 

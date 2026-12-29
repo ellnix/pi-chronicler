@@ -75,7 +75,6 @@ function normaliseUrl(raw: string): string | null {
 	}
 	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
 	if (!REMOTE_SCHEMES.has(scheme)) return null;
-	if (parsed.pathname.includes("@")) return null;
 	return remoteFrom(parsed.hostname, parsed.pathname);
 }
 
@@ -83,8 +82,10 @@ function normaliseScp(raw: string): string | null {
 	const match = /^(?:([^@/\\\s:\[\]]+)@)?(\[[^\[\]/\s]+\]|[^@:/\\\s]+):(.+)$/.exec(raw);
 	if (!match) return null;
 	const host = match[2];
-	const repoPath = match[3]?.split(/[?#]/, 1)[0];
-	if (!host || !repoPath) return null;
+	const fullPath = match[3];
+	if (!host || !fullPath || fullPath.includes("@") || fullPath.includes("\\")) return null;
+	const repoPath = fullPath.split(/[?#]/, 1)[0];
+	if (!repoPath) return null;
 	return remoteFrom(host, repoPath);
 }
 
@@ -128,7 +129,6 @@ function remoteFrom(host: string, repoPath: string): string | null {
 }
 
 function normaliseHost(host: string): string | null {
-	if (host === "" || /[\s/\\@?#]/.test(host)) return null;
 	let parsed: URL;
 	try {
 		parsed = new URL(`https://${host}/`);
@@ -226,8 +226,14 @@ export function removeAlias(db: DatabaseSync, projectId: number, alias: ProjectA
 		value = forms.absolute;
 		owner = findPathAliasForRemoval(db, forms);
 	} else {
-		value = canonicalAlias(alias.kind, alias.value);
-		owner = findAliasOwner(db, alias.kind, value);
+		const exact = alias.kind === "remote" ? findAliasOwner(db, "remote", alias.value) : undefined;
+		if (exact) {
+			value = alias.value;
+			owner = exact;
+		} else {
+			value = canonicalAlias(alias.kind, alias.value);
+			owner = findAliasOwner(db, alias.kind, value);
+		}
 	}
 	if (!owner) {
 		throw new Error(`Project "${project.name}" (id ${projectId}) has no ${alias.kind} alias "${value}". Check the alias value; nothing was removed.`);
