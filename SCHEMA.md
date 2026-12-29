@@ -18,6 +18,10 @@ and asset files consistent.
 - **project_aliases**: git remotes, folders and other names of a project.
 - **thread_tags**: words to find a thread by.
 - **migrations**: changes made to the schema so far. Of no interest to readers.
+- **thread_search**, **project_search** (and the tables SQLite keeps behind
+  them), **stale_threads**, **stale_projects**: internal, kept up to date by
+  triggers. Never write to them. You may search with `thread_search MATCH`,
+  where `rowid` is the thread's id.
 
 ## Rules
 
