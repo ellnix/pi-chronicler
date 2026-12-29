@@ -133,7 +133,6 @@ export function writeWithAssets<T>(chronicle: Chronicle, work: (db: DatabaseSync
 			try {
 				const value = work(db, actions);
 				if (failure !== undefined) throw failure;
-				if (!db.isTransaction) throw new Error("The write transaction was rolled back; the write failed. Start a new writeWithAssets call.");
 				return value;
 			} finally {
 				active = false;

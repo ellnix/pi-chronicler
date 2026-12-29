@@ -23,7 +23,8 @@ and asset files consistent.
 - **thread_search**, **project_search** (and the tables SQLite keeps behind
   them), **stale_threads**, **stale_projects**: internal, kept up to date by
   triggers. Never write to them. You may search with `thread_search MATCH`,
-  where `rowid` is the thread's id.
+  where `rowid` is the thread's id; searching it from outside needs SQLite
+  3.42 or later.
 
 ## Rules
 
@@ -75,6 +76,5 @@ chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
 
 Backups made before an update still hold a deleted entry or asset: restoring
 one brings those rows back, though the deleted files do not come back. Deleting
-removes rows and files and overwrites deleted row content in the database, but
-backups and an uncheckpointed WAL can still hold old bytes, and deleted
-headlines may remain in full-text index segments until they are rewritten.
+removes rows and files and overwrites deleted row content in the database and
+search index, but backups and an uncheckpointed WAL can still hold old bytes.

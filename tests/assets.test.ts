@@ -769,18 +769,25 @@ describe("deleting", () => {
 		expect(path.basename(dir)).toMatch(/^chronicler-/);
 	});
 
-	test("secure_delete removes a deleted entry's detail from chronicle.db after a checkpoint", async () => {
+	test("secure_delete removes a deleted entry's detail and headline from chronicle.db after a checkpoint", async () => {
 		const { chronicle, dir } = await openedChronicle();
-		const secret = `SECRET-${faker.string.alphanumeric(32)}`;
-		const entry = chronicle.write((db) => createEntry(db, { headline: "ordinary", detail: secret }, fixedClock));
+		const secretDetail = `DETAIL-${faker.string.alphanumeric(32)}`;
+		const secretHeadline = `headline${faker.string.alpha({ length: 24, casing: "lower" })}`;
+		const entry = chronicle.write((db) => {
+			const project = createProject(db, { name: `P ${faker.string.alphanumeric(8)}` });
+			const thread = createThread(db, { projectId: project.id, title: `T ${faker.string.alphanumeric(8)}` });
+			return createEntry(db, { threadId: thread.id, headline: `Finished ${secretHeadline}`, detail: secretDetail }, fixedClock);
+		});
 		expect(chronicle.read((db) => db.prepare("PRAGMA secure_delete").get())).toEqual({ secure_delete: 1 });
 		expect(removeEntry(chronicle, entry.id).undeleted).toEqual([]);
 		const other = connect(path.join(dir, "chronicle.db"));
 		other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 		const main = fs.readFileSync(path.join(dir, "chronicle.db"));
-		expect(main.includes(Buffer.from(secret))).toBe(false);
-		const walFile = path.join(dir, "chronicle.db-wal");
-		if (fs.existsSync(walFile)) expect(fs.readFileSync(walFile).includes(Buffer.from(secret))).toBe(false);
+		for (const secret of [secretDetail, secretHeadline]) {
+			expect(main.includes(Buffer.from(secret))).toBe(false);
+			const walFile = path.join(dir, "chronicle.db-wal");
+			if (fs.existsSync(walFile)) expect(fs.readFileSync(walFile).includes(Buffer.from(secret))).toBe(false);
+		}
 	});
 });
 
