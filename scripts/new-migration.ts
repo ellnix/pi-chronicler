@@ -18,6 +18,10 @@ fs.writeFileSync(
  * released, never edit it, and do not import from src/: that code will change.
  * Update SCHEMA.md if this changes what readers see.
  *
+ * Changing a constraint means rebuilding the table: create the new one, copy
+ * the rows, drop the old one, rename. Drop views that use it first and create
+ * them again after, along with its indexes and triggers, which go with it.
+ *
  * @param {import("node:sqlite").DatabaseSync} db
  */
 export function up(db) {

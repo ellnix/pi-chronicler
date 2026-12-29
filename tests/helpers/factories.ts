@@ -6,7 +6,7 @@ import { utcTimestamp } from "../../src/core/time.ts";
 
 export type Row = Record<string, SQLInputValue>;
 
-function insert(db: DatabaseSync, table: string, row: Row): Row & { id: number } {
+export function insert(db: DatabaseSync, table: string, row: Row): Row & { id: number } {
 	const columns = Object.keys(row);
 	const sql = `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")}) RETURNING *`;
 	return db.prepare(sql).get(...Object.values(row)) as Row & { id: number };

@@ -2,8 +2,8 @@
 export function up(db) {
 	db.exec(`
 		CREATE TABLE projects (
-		  id INTEGER PRIMARY KEY,
-		  name TEXT NOT NULL COLLATE NOCASE UNIQUE,      -- as the user would say it
+		  id INTEGER PRIMARY KEY AUTOINCREMENT,          -- never reused, here and below
+		  name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (trim(name) <> ''),  -- as the user would say it
 		  description TEXT NOT NULL,                     -- one line
 		  private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))  -- 1 = every entry in it is private
 		) STRICT;
@@ -11,15 +11,17 @@ export function up(db) {
 		CREATE TABLE project_aliases (
 		  project_id INTEGER NOT NULL REFERENCES projects(id),
 		  kind TEXT NOT NULL CHECK (kind IN ('remote', 'path', 'name')),
-		  value TEXT NOT NULL,                           -- remote: host/owner/repo; path: absolute folder
+		  value TEXT NOT NULL CHECK (trim(value) <> ''),  -- remote: host/owner/repo; path: absolute folder
 		  PRIMARY KEY (kind, value)
 		) STRICT;
+		-- Names ignore case, as in projects. Paths and remotes do not.
+		CREATE UNIQUE INDEX project_aliases_name ON project_aliases(value COLLATE NOCASE) WHERE kind = 'name';
 
 		-- An effort within one project, made of one or more entries.
 		CREATE TABLE threads (
-		  id INTEGER PRIMARY KEY,
+		  id INTEGER PRIMARY KEY AUTOINCREMENT,
 		  project_id INTEGER NOT NULL REFERENCES projects(id),
-		  title TEXT NOT NULL,
+		  title TEXT NOT NULL CHECK (trim(title) <> ''),
 		  summary TEXT NOT NULL,                         -- one line: what this effort is
 		  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'archived')),
 		  UNIQUE (id, project_id)                        -- target of the foreign key in entries
@@ -33,10 +35,10 @@ export function up(db) {
 
 		-- One goal, like a pull request: not one per step taken towards it.
 		CREATE TABLE entries (
-		  id INTEGER PRIMARY KEY,
+		  id INTEGER PRIMARY KEY AUTOINCREMENT,
 		  project_id INTEGER REFERENCES projects(id),    -- NULL = belongs to no project
 		  thread_id INTEGER,                             -- NULL = one-off work
-		  headline TEXT NOT NULL,
+		  headline TEXT NOT NULL CHECK (trim(headline) <> ''),
 		  why TEXT,                                      -- why it mattered
 		  detail TEXT,
 		  status TEXT NOT NULL CHECK (status IN ('done', 'in_progress', 'abandoned', 'reverted')),
@@ -55,13 +57,13 @@ export function up(db) {
 		) STRICT;
 		CREATE INDEX entries_local_date ON entries(local_date);
 		CREATE INDEX entries_project ON entries(project_id, local_date);
-		CREATE INDEX entries_thread ON entries(thread_id, project_id);
+		CREATE INDEX entries_thread ON entries(thread_id, project_id, local_date);
 
 		CREATE TABLE assets (
 		  id INTEGER PRIMARY KEY,
 		  entry_id INTEGER NOT NULL REFERENCES entries(id),
 		  type TEXT NOT NULL CHECK (type IN ('image', 'video', 'document', 'text')),
-		  path TEXT NOT NULL UNIQUE CHECK (path GLOB 'assets/*'),  -- relative to the database's folder
+		  path TEXT NOT NULL UNIQUE CHECK (path GLOB 'assets/*' AND path NOT GLOB '*..*'),  -- relative to the database's folder
 		  caption TEXT NOT NULL,
 		  role TEXT CHECK (role IN ('before', 'after'))  -- NULL = neither
 		) STRICT;

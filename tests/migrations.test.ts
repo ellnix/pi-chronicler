@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { loadMigrations, type Migration, migrate, unknownMigrations } from "../src/core/migrations.ts";
-import { memoryDatabase, temporaryDir } from "./helpers/databases.ts";
+import { connect, memoryDatabase, temporaryDir } from "./helpers/databases.ts";
 
 function migration(name: string, sql: string): Migration {
 	return { name, up: (db) => db.exec(sql) };
@@ -25,11 +25,11 @@ describe("migrate", () => {
 		expect(migrate(db, [first, second, third])).toEqual([second.name]);
 	});
 
-	test("undoes and does not record one that fails, and keeps those before it", () => {
+	test("undoes and records nothing if any of them fails", () => {
 		const db = memoryDatabase();
 		const failing = migration(second.name, "CREATE TABLE second (id); INSERT INTO missing VALUES (1)");
 		expect(() => migrate(db, [first, failing])).toThrow(`Migration ${second.name} failed: no such table: missing`);
-		expect(migrate(db, [first, second])).toEqual([second.name]);
+		expect(migrate(db, [first, second])).toEqual([first.name, second.name]);
 	});
 
 	test("refuses one that ends its own transaction", () => {
@@ -82,7 +82,7 @@ describe("migrate", () => {
 			`CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent_id INTEGER REFERENCES parent(id));
 				INSERT INTO child VALUES (99)`,
 		);
-		expect(() => migrate(db, [breaking])).toThrow('broken references, first in "child"');
+		expect(() => migrate(db, [breaking])).toThrow("broken references: child row 1 to parent");
 	});
 
 	test("leaves a database alone that newer code has migrated", () => {
@@ -92,14 +92,56 @@ describe("migrate", () => {
 		expect(unknownMigrations(db, [first, second])).toEqual([third.name]);
 	});
 
+	test("runs despite references that were broken before it", () => {
+		const db = memoryDatabase();
+		migrate(db, [migration(first.name, "CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent_id REFERENCES parent(id))")]);
+		db.exec("PRAGMA foreign_keys = OFF; INSERT INTO child VALUES (99); PRAGMA foreign_keys = ON");
+		expect(migrate(db, [first, second])).toEqual([second.name]);
+	});
+
 	test("backs up only when there is something to lose and something to run", () => {
 		const db = memoryDatabase();
 		const backup = vi.fn();
 		migrate(db, [first], { backup });
 		migrate(db, [first], { backup });
 		expect(backup).not.toHaveBeenCalled();
+		migrate(db, [first, second, third], { backup });
+		expect(backup).toHaveBeenCalledExactlyOnceWith(second.name);
+	});
+
+	test("lets nobody write between the backup and the migration", () => {
+		const file = path.join(temporaryDir(), "test.db");
+		const db = connect(file);
+		const other = connect(file, { timeout: 0 });
+		migrate(db, [first]);
+		const backup = () => expect(() => other.exec("INSERT INTO first VALUES (1)")).toThrow("locked");
 		migrate(db, [first, second], { backup });
-		expect(backup).toHaveBeenCalledOnce();
+		expect.assertions(1);
+	});
+
+	describe("when another session migrates while it waits for the lock", () => {
+		/** Lets `other` go first, at the moment `db` asks for the lock. */
+		function overtake(other: () => void) {
+			const db = connect(path.join(temporaryDir(), "test.db"));
+			migrate(db, [first]);
+			const exec = db.exec.bind(db);
+			vi.spyOn(db, "exec").mockImplementation((sql) => {
+				if (sql === "BEGIN IMMEDIATE") other();
+				exec(sql);
+			});
+			return db;
+		}
+
+		test("does not repeat what the other ran", () => {
+			const db = overtake(() => migrate(connect(String(db.location())), [first, second]));
+			expect(migrate(db, [first, second, third])).toEqual([third.name]);
+		});
+
+		test("stops if the other ran one it does not know", () => {
+			const db = overtake(() => migrate(connect(String(db.location())), [first, third]));
+			expect(migrate(db, [first, second])).toEqual([]);
+			expect(unknownMigrations(db, [first, second])).toEqual([third.name]);
+		});
 	});
 });
 

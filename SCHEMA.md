@@ -15,6 +15,9 @@ and asset files consistent.
 - **assets**: files belonging to an entry. `path` is relative to the folder
   this document is in.
 - **links**: commits, pull requests, URLs and files an entry refers to.
+- **project_aliases**: git remotes, folders and other names of a project.
+- **thread_tags**: words to find a thread by.
+- **migrations**: changes made to the schema so far. Of no interest to readers.
 
 ## Rules
 
@@ -39,12 +42,12 @@ WHERE date('now', 'localtime') BETWEEN e.started_on AND e.local_date
 ORDER BY p.name, e.happened_at;
 ```
 
-What can be shown to others from December, with its images:
+Finished work from December that can be shown to others, with its images:
 
 ```sql
 SELECT r.project, r.headline, r.why, a.path, a.caption, a.role
 FROM reportable r LEFT JOIN assets a ON a.entry_id = r.id AND a.type = 'image'
-WHERE r.started_on <= '2026-12-31' AND r.local_date >= '2026-12-01'
+WHERE r.status = 'done' AND r.started_on <= '2026-12-31' AND r.local_date >= '2026-12-01'
 ORDER BY r.happened_at, r.id;
 ```
 
@@ -55,3 +58,10 @@ SELECT t.title, t.status, max(e.local_date) AS last_active
 FROM threads t LEFT JOIN entries e ON e.thread_id = t.id
 GROUP BY t.id ORDER BY last_active DESC;
 ```
+
+## Backups
+
+Before an update changes the schema, a copy goes in `backups/`, named after the
+first change it was made for. To restore one, close every session that uses
+chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
+`chronicle.db` with the copy.

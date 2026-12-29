@@ -4,51 +4,69 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadMigrations, migrate, type Migration, unknownMigrations } from "./migrations.ts";
 import { chronicleDir, migrationsDir, schemaDoc } from "./paths.ts";
+import { isBusy, transaction } from "./sqlite.ts";
 
 const LOCK_TIMEOUT_MS = 5000;
-const SQLITE_BUSY = 5;
 
-/** The database was migrated by a newer chronicler than the one running. */
+/**
+ * Loaded along with this code, not when a chronicle is opened. An update
+ * replaces the files on disk under a running session, whose old code would
+ * otherwise take the new migrations for its own.
+ */
+const shippedMigrations = loadMigrations(migrationsDir);
+shippedMigrations.catch(() => {}); // Reported by openChronicle, instead of ending the process.
+
+/** The database was migrated by a chronicler that is not the one running. */
 export class OutdatedError extends Error {
 	constructor(unknown: string[]) {
 		super(
-			`Chronicler was updated while this session was open, so nothing was written. ` +
-				`Ask the user to run /reload, then try again. (Unknown migrations: ${unknown.join(", ")})`,
+			`Chronicler was updated while this session was open, so nothing was read or written. ` +
+				`Ask the user to run /reload, then try again. If that does not help, this copy of chronicler is ` +
+				`older than the one that last updated the database. (Unknown migrations: ${unknown.join(", ")})`,
 		);
 		this.name = "OutdatedError";
 	}
 }
 
+/** Work done in a transaction, which cannot be async. */
+type Work<T> = (db: DatabaseSync) => T extends PromiseLike<unknown> ? never : T;
+
+/**
+ * The database is reachable only through `read` and `write`. Another session
+ * may migrate it at any time, so both first check that this code still knows
+ * the schema.
+ */
 export class Chronicle {
-	readonly db: DatabaseSync;
+	readonly #db: DatabaseSync;
 	readonly #migrations: Migration[];
 
 	constructor(db: DatabaseSync, migrations: Migration[]) {
-		this.db = db;
+		this.#db = db;
 		this.#migrations = migrations;
 	}
 
-	/**
-	 * Runs `work` in a transaction, and is the only way to write. Another
-	 * session may migrate the database at any time, so every write checks,
-	 * under the lock, that this code still knows the schema.
-	 */
-	write<T>(work: (db: DatabaseSync) => T): T {
-		this.db.exec("BEGIN IMMEDIATE");
-		try {
-			const unknown = unknownMigrations(this.db, this.#migrations);
-			if (unknown.length > 0) throw new OutdatedError(unknown);
-			const result = work(this.db);
-			this.db.exec("COMMIT");
-			return result;
-		} catch (error) {
-			if (this.db.isTransaction) this.db.exec("ROLLBACK");
-			throw error;
-		}
+	/** Everything `work` reads is from the same moment. */
+	read<T>(work: Work<T>): T {
+		return this.#run("BEGIN", work);
+	}
+
+	/** All that `work` writes is kept, or none if it throws. */
+	write<T>(work: Work<T>): T {
+		return this.#run("BEGIN IMMEDIATE", work);
+	}
+
+	#run<T>(begin: "BEGIN" | "BEGIN IMMEDIATE", work: Work<T>): T {
+		return explainBusy(() =>
+			transaction(this.#db, begin, () => {
+				const unknown = unknownMigrations(this.#db, this.#migrations);
+				if (unknown.length > 0) throw new OutdatedError(unknown);
+				return work(this.#db) as T;
+			}),
+		);
 	}
 
 	close(): void {
-		this.db.close();
+		this.#db.close();
 	}
 }
 
@@ -60,19 +78,36 @@ export interface OpenOptions {
 /** Opens the chronicle, creating or migrating it first if need be. */
 export async function openChronicle(options: OpenOptions = {}): Promise<Chronicle> {
 	const dir = options.dir ?? chronicleDir();
-	const migrations = options.migrations ?? (await loadMigrations(migrationsDir));
-	// The log can hold private work, so other users of the machine are kept out.
+	const migrations = options.migrations ?? (await shippedMigrations);
+	const file = path.join(dir, "chronicle.db");
+	// The log can hold private work, so other users of the machine are kept
+	// out, even of a folder that was there before and is open to them.
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	createPrivateFile(file);
 
-	const db = new DatabaseSync(path.join(dir, "chronicle.db"), { timeout: LOCK_TIMEOUT_MS });
+	const db = new DatabaseSync(file, { timeout: LOCK_TIMEOUT_MS });
 	try {
 		await useWriteAheadLog(db);
-		migrate(db, migrations, { backup: () => backup(db, path.join(dir, "backups")) });
+		explainBusy(() => migrate(db, migrations, { backup: (firstPending) => backup(file, firstPending) }));
 		if (unknownMigrations(db, migrations).length === 0) publishSchemaDoc(dir);
 		return new Chronicle(db, migrations);
 	} catch (error) {
 		db.close();
 		throw error;
+	}
+}
+
+/** Empty, for SQLite to fill. Its -wal and -shm files take on the same mode. */
+function createPrivateFile(file: string): void {
+	fs.closeSync(fs.openSync(file, "a", 0o600));
+}
+
+function explainBusy<T>(work: () => T): T {
+	try {
+		return work();
+	} catch (error) {
+		if (!isBusy(error)) throw error;
+		throw new Error("Another session is busy writing to the chronicle. Nothing was changed; try again in a moment.", { cause: error });
 	}
 }
 
@@ -88,26 +123,47 @@ async function useWriteAheadLog(db: DatabaseSync): Promise<void> {
 			db.exec("PRAGMA journal_mode = WAL");
 			return;
 		} catch (error) {
-			const busy = (error as { errcode?: number }).errcode === SQLITE_BUSY;
-			if (!busy || Date.now() > deadline) throw error;
+			if (!isBusy(error) || Date.now() > deadline) throw error;
 			await sleep(20);
 		}
 	}
 }
 
-/** VACUUM INTO, because copying the file can miss what is still in the WAL. */
-function backup(db: DatabaseSync, dir: string): void {
-	fs.mkdirSync(dir, { recursive: true });
-	const stamp = new Date().toISOString().replaceAll(":", "-");
-	db.prepare("VACUUM INTO ?").run(path.join(dir, `${stamp}-${process.pid}.db`));
+/**
+ * Copies the database through a connection of its own, as the one that holds
+ * the lock is in a transaction, where VACUUM is not allowed. The copy gets its
+ * name only once complete. Retrying a failed update replaces it.
+ */
+function backup(file: string, firstPending: string): void {
+	const dir = path.join(path.dirname(file), "backups");
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const target = path.join(dir, `before_${firstPending}.db`);
+	const partial = `${target}.partial`;
+	fs.rmSync(partial, { force: true });
+	const source = new DatabaseSync(file, { readOnly: true });
+	try {
+		createPrivateFile(partial);
+		source.prepare("VACUUM INTO ?").run(partial);
+		fs.renameSync(partial, target);
+	} finally {
+		source.close();
+		fs.rmSync(partial, { force: true });
+	}
 }
 
-/** Keeps the SCHEMA.md beside the database in step with the schema. */
+/**
+ * Keeps the SCHEMA.md beside the database in step with the schema. Failing to
+ * is no reason to keep anyone from their log.
+ */
 function publishSchemaDoc(dir: string): void {
 	const target = path.join(dir, "SCHEMA.md");
-	const text = fs.readFileSync(schemaDoc, "utf8");
-	if (fs.existsSync(target) && fs.readFileSync(target, "utf8") === text) return;
 	const draft = `${target}.${process.pid}`;
-	fs.writeFileSync(draft, text);
-	fs.renameSync(draft, target);
+	try {
+		const text = fs.readFileSync(schemaDoc, "utf8");
+		if (fs.existsSync(target) && fs.readFileSync(target, "utf8") === text) return;
+		fs.writeFileSync(draft, text);
+		fs.renameSync(draft, target);
+	} catch {
+		fs.rmSync(draft, { force: true });
+	}
 }
