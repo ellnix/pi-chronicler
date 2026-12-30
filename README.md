@@ -3,16 +3,20 @@
 A [pi](https://pi.dev) extension that gives agents tools and skills to log the
 work they have done, so you can later ask what happened and when.
 
-**Status:** early development. The extension, its tools and the command line
-work; the skills do not exist yet.
+**Status:** early development. Changes are listed in the
+[changelog](https://github.com/ellnix/pi-chronicler/blob/main/CHANGELOG.md).
 
 ## Install
 
-From a checkout, with Node 22.19 or later; nothing to build or `npm install`:
+With Node 22.19 or later:
 
 ```sh
-pi install /path/to/pi-chronicler
+pi install npm:pi-chronicler      # the extension and its skill
+npm install -g pi-chronicler      # the chronicle command, if you want it
 ```
+
+From a checkout there is nothing to build: `pi install /path/to/pi-chronicler`,
+and `npm link` in it for the command.
 
 ## Tools
 
@@ -23,7 +27,8 @@ pi install /path/to/pi-chronicler
 | `chronicle_thread` | Archives, reopens, renames, retags or moves a thread |
 | `chronicle_delete` | Deletes an entry or asset that the same session logged |
 
-A pi-quartermaster crew member gets none of them.
+The `chronicle-logging` skill tells agents what to log and when, so they do it
+without being asked. A pi-quartermaster crew member gets neither tools nor skill.
 
 The log is an SQLite database with a folder of assets beside it, in
 `~/.local/share/chronicler` (or `$XDG_DATA_HOME/chronicler`; `CHRONICLER_DIR`
@@ -32,8 +37,7 @@ overrides both). It can be read without chronicler: see [SCHEMA.md](SCHEMA.md).
 ## CLI
 
 `chronicle` reads and writes the same log from a terminal, for logging your own
-work and for what the tools leave out. `npm link` in a checkout puts it on your
-`PATH`; `node bin/chronicle.js` runs it without that.
+work and for what the tools leave out.
 
 | Command | Does |
 |---|---|
