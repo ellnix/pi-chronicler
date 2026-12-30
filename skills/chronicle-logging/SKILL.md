@@ -7,7 +7,7 @@ description: How to log finished work in the user's chronicle. If you have no `c
 
 The chronicle is the user's record of what they have done. They read it to
 answer "what did I do today?", and build reports and presentations from it.
-Log work without being asked, as soon as a goal is reached.
+Log work without being asked, at every checkpoint.
 
 ## A log is a pull request, not a commit
 
@@ -20,21 +20,32 @@ step still gets an entry. Before you log, ask: would these be one pull request?
 | "Fixed duplicate reminder emails", with the cause in the detail | "Edited reminders.ts" |
 | "Replaced the office router": one step, one goal | Not logging it because it was small |
 | Two entries for two unrelated fixes in one session | "Various fixes" |
-| "Tried caching reports, dropped it: the data went stale", as `abandoned` | Not logging it because nothing shipped |
+| "Tried caching reports, dropped it: the data went stale", as `abandoned` | "Tried caching reports, did not work" |
+| "Compared three PDF libraries, chose Typst", with the reason | "Read the docs of three PDF libraries" |
 
-Do not log answering a question, reading code, or a step on the way to a goal
-you are still working on.
+- **Research** is logged if it ends in a conclusion or decision, or produces
+  something, such as a report. Answering a quick question or reading code is not.
+- **Failed attempts** are logged if the reason is worth knowing. A wrong turn on
+  the way to a goal that worked out belongs in that entry's detail, if anywhere.
 
 ## When
 
-- **Goal reached:** log it, then mention it in one short line. Do not ask first.
-- **Stopping before the goal is reached:** log it as `in_progress`.
+Think in checkpoints: points where the work could be stopped. You will often not
+be told that a session is ending, so do not wait for the end.
+
+- **Checkpoint, goal not reached:** log it as `in_progress`. At later checkpoints,
+  update that same entry.
+- **Goal reached:** log it, or set its entry to `done`.
 - **More work on a goal that has an entry:** update that entry, also if it is
   from an earlier session.
 - **Work undone later:** set the entry to `reverted`. Do not delete it.
 - **The user tells you about something they did,** by hand or away from the
   computer: log all of it, on the day it happened, also what has nothing to do
   with the current project.
+
+Do not ask before logging, and do not mention it afterwards: the user is shown a
+notice. Speak up only if there is something to check, such as a new project or a
+date you were unsure of.
 
 ## Writing an entry
 
