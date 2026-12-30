@@ -50,6 +50,8 @@ export interface EntryChanges {
 	correctDates?: DateCorrection;
 	/** Added, never replaced. */
 	links?: Link[];
+	/** The same write attaches files, so no field needs to differ. */
+	attaching?: boolean;
 }
 
 export interface Entry {
@@ -204,7 +206,7 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
 	}
 
 	const newLinks = newLinksFor(db, row.id, changes.links ?? []);
-	if (columns.length === 0 && newLinks.length === 0) {
+	if (columns.length === 0 && newLinks.length === 0 && !changes.attaching) {
 		throw new Error(
 			`The update to entry ${id} changes nothing; nothing was written. Give a field whose value differs, ` +
 				`links that are not attached yet, or later work after ${row.happened_at} on ${row.local_date}.`,

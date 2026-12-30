@@ -3,7 +3,28 @@
 A [pi](https://pi.dev) extension that gives agents tools and skills to log the
 work they have done, so you can later ask what happened and when.
 
-**Status:** early development. The database exists; the extension does not yet.
+**Status:** early development. The extension and its tools work; the skills and
+the command line do not exist yet.
+
+## Install
+
+From a checkout, with Node 22.19 or later:
+
+```sh
+npm ci --omit=dev --omit=peer
+pi install /path/to/pi-chronicler
+```
+
+## Tools
+
+| Tool | Does |
+|---|---|
+| `chronicle_search` | Finds entries, threads and projects |
+| `chronicle_log` | Logs work as an entry, or updates one |
+| `chronicle_thread` | Archives, reopens, renames, retags or moves a thread |
+| `chronicle_delete` | Deletes an entry or asset that the same session logged |
+
+A pi-quartermaster crew member gets none of them.
 
 The log is an SQLite database with a folder of assets beside it, in
 `~/.local/share/chronicler` (or `$XDG_DATA_HOME/chronicler`; `CHRONICLER_DIR`

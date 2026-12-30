@@ -2,6 +2,9 @@
   "name": "pi-chronicler",
   "version": "0.0.0",
   "description": "A pi extension that gives agents tools and skills to log the work they have done, in an SQLite database with an assets folder beside it.",
+  "keywords": [
+    "pi-package"
+  ],
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -11,9 +14,15 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "pi": {
+    "extensions": [
+      "./src/extension/index.ts"
+    ]
+  },
   "files": [
     "src",
     "migrations",
+    "skills",
     "SCHEMA.md"
   ],
   "scripts": {
@@ -23,9 +32,17 @@
     "migration:new": "node scripts/new-migration.ts",
     "db:reset": "node scripts/reset-dev-db.ts"
   },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
   "devDependencies": {
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "@faker-js/faker": "^10.6.0",
     "@types/node": "^22.20.8",
+    "typebox": "^1.4.13",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
