@@ -8,10 +8,9 @@ the command line do not exist yet.
 
 ## Install
 
-From a checkout, with Node 22.19 or later:
+From a checkout, with Node 22.19 or later; nothing to build or `npm install`:
 
 ```sh
-npm ci --omit=dev --omit=peer
 pi install /path/to/pi-chronicler
 ```
 

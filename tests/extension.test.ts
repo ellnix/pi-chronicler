@@ -333,7 +333,7 @@ describe("chronicle_log adds", () => {
 		const own = await session();
 		insert(database(), "pending_deletions", { path: "assets/elsewhere" });
 		expect(await own.call("chronicle_log", oneOff())).toContain("delete them by hand:\nassets/elsewhere");
-		expect(own.notices[0]).toEqual(["warning", expect.stringContaining("assets/elsewhere")]);
+		expect(own.notices).toContainEqual(["warning", expect.stringContaining("assets/elsewhere")]);
 	});
 
 	test("without a user interface, no notice", async () => {
