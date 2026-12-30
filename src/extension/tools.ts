@@ -18,7 +18,8 @@ import {
 } from "../core/search.ts";
 import { createThread, updateThread } from "../core/threads.ts";
 import { localDay } from "../core/time.ts";
-import { assetLine, days, entryBlock, errorMessage, inToolTerms, leftovers, notify, place, today, weekday } from "./format.ts";
+import { assetLine, days, entryBlock, errorMessage, leftovers, place } from "../shared/format.ts";
+import { inToolTerms, notify, today, weekday } from "./format.ts";
 
 const object = <T extends Record<string, TSchema>>(properties: T, description?: string) =>
 	Type.Object(properties, { additionalProperties: false, ...(description && { description }) });
