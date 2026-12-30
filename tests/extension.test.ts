@@ -180,8 +180,31 @@ describe("context", () => {
 
 	test("says when no project matches, and does not ask for logging", async () => {
 		const text = await (await session()).context();
-		expect(text).toContain("No project in the chronicle matches the current directory.");
+		expect(text).toMatch(/No project in the chronicle matches the current directory\.$/);
+		expect(text).not.toContain("remote");
 		expect(text).not.toMatch(/\blog (it|your|this|the)\b|should|must/i);
+	});
+
+	test("names an unmatched remote without its credentials, and a project made with it matches another clone", async () => {
+		const clone = (url: string) => {
+			const cwd = temporaryDir();
+			execFileSync("git", ["-C", cwd, "init", "-q"]);
+			execFileSync("git", ["-C", cwd, "remote", "add", "origin", url]);
+			return cwd;
+		};
+		const own = await session({ cwd: clone("https://user:secret@Example.com/Acme/Web.git") });
+		const text = await own.context();
+		expect(text).toContain(
+			"No project in the chronicle matches the current directory, whose git remote is example.com/acme/web. If you create one for it, give that remote as an alias.",
+		);
+		expect(text).not.toMatch(/secret|user:/);
+		await own.call("chronicle_log", {
+			headline: "x",
+			thread: "none",
+			project: { name: "web", aliases: [{ kind: "remote", value: "example.com/acme/web" }] },
+		});
+		const other = await session({ cwd: clone("git@example.com:acme/web.git") });
+		expect(await other.context()).toContain('matches project 1 "web" through its remote alias example.com/acme/web.');
 	});
 
 	test("stays as it was at the start of the session", async () => {
