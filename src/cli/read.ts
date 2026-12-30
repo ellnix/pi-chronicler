@@ -51,7 +51,7 @@ const entries: Command = {
 	},
 };
 
-function entryLine(entry: FoundEntry): string {
+export function entryLine(entry: FoundEntry): string {
 	const where = [entry.project, entry.thread].filter(Boolean).join(" / ");
 	const marks = [entry.status === "done" ? "" : entry.status, entry.private ? "private" : ""].filter(Boolean);
 	const tail = [where && `(${where})`, ...marks.map((mark) => `[${mark}]`)].filter(Boolean);

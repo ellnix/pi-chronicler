@@ -43,12 +43,13 @@ work and for what the tools leave out. `npm link` in a checkout puts it on your
 | `chronicle add <headline>` | Logs work as your own |
 | `chronicle thread archive <id>`, `thread reopen <id>` | Closes a thread, or opens it again |
 | `chronicle thread move <id> <project>` | Moves a thread and its entries to another project |
+| `chronicle thread merge <from> <into>` | Moves one thread's entries to another and removes it |
 | `chronicle project edit <id>` | Renames, describes, marks private, changes aliases |
 | `chronicle delete entry <id>`, `delete asset <id>` | Deletes for good |
 | `chronicle clean` | Deletes files in `assets/` that nothing refers to |
 
 `--help` shows each command's options, and the reading commands and `add` take
-`--json`. `delete` and `clean` show what will go and ask first. They need a
+`--json`. `delete`, `thread merge` and `clean` show what will go and ask first. They need a
 terminal, and there is no flag to skip the question.
 
 ## Development

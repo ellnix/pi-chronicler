@@ -31,6 +31,7 @@ const WORDING: [RegExp, string][] = [
 	[/Reopen it in the same call with updateThread\(db, (\d+), \{[^}]*\}\), or start another thread/g, 'Reopen it first with "chronicle thread reopen $1"'],
 	[/Omit projectId, pass (\d+), or move the thread with updateThread/g, "Leave out --project, or pass $1"],
 	[/Find the (thread|entry)'s id first, or create one/g, '"chronicle $1s" lists the ids'],
+	[/Move a thread first with updateThread/g, 'Move one first with "chronicle thread move <thread> <project>"'],
 	[/; "yesterday" is for the agent to resolve first/g, ""],
 	[/^status "/, '--status "'],
 	[/^Chronicler was updated while.*(\(Unknown migrations: .*\))/g,

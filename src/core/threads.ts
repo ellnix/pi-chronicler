@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { updateEntry } from "./entries.ts";
 
 export type ThreadStatus = "open" | "archived";
 
@@ -103,6 +104,51 @@ export function updateThread(db: DatabaseSync, id: number, changes: ThreadChange
 		? (db.prepare(sql).get(...columns.map(([, value]) => value), id) as unknown as ThreadRow)
 		: row;
 	return threadOf(db, updated);
+}
+
+export function getThread(db: DatabaseSync, id: number): Thread {
+	requireId(id, "thread id");
+	const row = threadRow(db, id);
+	if (!row) throw new Error(`There is no thread with id ${id}; nothing was changed. Find the thread's id first, or create one.`);
+	return threadOf(db, row);
+}
+
+/** Both threads, if the first can be merged into the second; otherwise it throws why not. */
+export function mergeableThreads(db: DatabaseSync, fromId: number, intoId: number): { from: Thread; into: Thread } {
+	const from = getThread(db, fromId);
+	const into = getThread(db, intoId);
+	if (from.id === into.id) throw new Error(`Thread ${from.id} cannot be merged into itself; nothing was changed.`);
+	if (from.projectId !== into.projectId) {
+		throw new Error(
+			`Thread ${from.id} is in project ${from.projectId} and thread ${into.id} in project ${into.projectId}; ` +
+				`nothing was changed. Move a thread first with updateThread.`,
+		);
+	}
+	for (const thread of [from, into]) {
+		if (thread.status !== "archived") continue;
+		throw new Error(
+			`Thread ${thread.id} "${thread.title}" is archived; nothing was changed. ` +
+				`Reopen it with updateThread(db, ${thread.id}, { status: "open" }).`,
+		);
+	}
+	return { from, into };
+}
+
+/**
+ * Moves every entry of one thread to another of the same project, gives that
+ * one the tags of both and removes the emptied thread, with its title and
+ * summary. Call it inside `chronicle.write`.
+ */
+export function mergeThreads(db: DatabaseSync, fromId: number, intoId: number): Thread {
+	const { from, into } = mergeableThreads(db, fromId, intoId);
+	for (const row of db.prepare("SELECT id FROM entries WHERE thread_id = ? ORDER BY id").all(from.id)) {
+		updateEntry(db, Number(row.id), { threadId: into.id });
+	}
+	const tags = [...new Set([...into.tags, ...from.tags])];
+	if (tags.length > into.tags.length) updateThread(db, into.id, { tags });
+	db.prepare("DELETE FROM thread_tags WHERE thread_id = ?").run(from.id);
+	db.prepare("DELETE FROM threads WHERE id = ?").run(from.id);
+	return getThread(db, into.id);
 }
 
 function threadOf(db: DatabaseSync, row: ThreadRow): Thread {

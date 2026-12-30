@@ -2,12 +2,13 @@ import { parseArgs } from "node:util";
 import { openChronicle, type Chronicle } from "../core/chronicle.ts";
 import { errorMessage } from "../shared/format.ts";
 import { print, type Command, type Io } from "./command.ts";
+import { mergeCommands } from "./merge.ts";
 import { errorLine } from "./output.ts";
 import { readCommands } from "./read.ts";
 import { removeCommands } from "./remove.ts";
 import { writeCommands } from "./write.ts";
 
-const commands: Command[] = [...readCommands, ...writeCommands, ...removeCommands];
+const commands: Command[] = [...readCommands, ...writeCommands, ...removeCommands, ...mergeCommands];
 
 /** Runs one command line and returns its exit code. Errors become one line on `io.error`. */
 export async function main(args: string[], io: Io): Promise<number> {

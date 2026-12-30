@@ -358,3 +358,59 @@ describe("clean", () => {
 		expect(fs.existsSync(unused)).toBe(true);
 	});
 });
+
+describe("thread merge", () => {
+	async function twoThreads() {
+		const db = await database();
+		const from = createThread(db);
+		const into = createThread(db, { project_id: from.project_id! });
+		createEntry(db, { headline: "Invented step", thread_id: from.id, project_id: from.project_id! });
+		const titles = () => db.prepare("SELECT title FROM threads ORDER BY id").all().map((row) => row.title);
+		return { db, from, into, titles, args: ["thread", "merge", String(from.id), String(into.id)] };
+	}
+
+	test("shows what moves and merges only on a yes in a terminal", async () => {
+		const { into, titles, args } = await twoThreads();
+
+		expect((await chronicle(args, { terminal: false, answer: () => "y" })).code).toBe(1);
+		expect((await chronicle(args, { answer: () => "" })).out).toContain("Invented step");
+		expect(titles()).toHaveLength(2);
+
+		await chronicle(args, { answer: () => "y" });
+		expect(titles()).toEqual([into.title]);
+	});
+
+	test("refuses if a thread gained an entry while the question was open", async () => {
+		const { db, from, titles, args } = await twoThreads();
+
+		const { code, err } = await chronicle(args, {
+			answer: () => {
+				createEntry(db, { thread_id: from.id, project_id: from.project_id! });
+				return "y";
+			},
+		});
+		expect(code).toBe(1);
+		expect(err).toContain("changed");
+		expect(titles()).toHaveLength(2);
+	});
+
+	test("spells out control characters in what it shows", async () => {
+		const { db, from, args } = await twoThreads();
+		db.prepare("UPDATE threads SET title = ? WHERE id = ?").run("from\u001b[2J", from.id);
+		db.prepare("UPDATE entries SET headline = ?").run("bad\u009b31m");
+
+		const { out } = await chronicle(args, { answer: () => "n" });
+		expect(out).toContain("from\\x1b");
+		expect(out).toContain("bad\\x9b");
+		expect(out).not.toMatch(/[\u001b\u009b]/);
+	});
+
+	test("points to thread move between projects, without asking", async () => {
+		const db = await database();
+		const [from, into] = [createThread(db), createThread(db)];
+
+		const { err, out } = await chronicle(["thread", "merge", String(from.id), String(into.id)], { answer: () => "y" });
+		expect(err).toContain("chronicle thread move");
+		expect(out).toBe("");
+	});
+});
