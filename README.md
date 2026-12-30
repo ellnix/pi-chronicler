@@ -42,6 +42,7 @@ work and for what the tools leave out. `npm link` in a checkout puts it on your
 | `chronicle show <entry>` | One entry in full |
 | `chronicle add <headline>` | Logs work as your own |
 | `chronicle thread archive <id>`, `thread reopen <id>` | Closes a thread, or opens it again |
+| `chronicle thread move <id> <project>` | Moves a thread and its entries to another project |
 | `chronicle project edit <id>` | Renames, describes, marks private, changes aliases |
 | `chronicle delete entry <id>`, `delete asset <id>` | Deletes for good |
 | `chronicle clean` | Deletes files in `assets/` that nothing refers to |

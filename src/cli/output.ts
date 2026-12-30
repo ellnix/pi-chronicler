@@ -27,7 +27,8 @@ export function json(value: unknown): string {
 // The core's messages speak of its functions and fields.
 const WORDING: [RegExp, string][] = [
 	[/Reopen it with updateThread\(db, (\d+), \{ status: "open" \}\)( or start another thread)?/g, 'Reopen it with "chronicle thread reopen $1"'],
-	[/The update to thread (\d+) changes nothing;.*/g, "Thread $1 already has that status; nothing was changed."],
+	[/The update to thread (\d+) changes nothing;.*/g, "Thread $1 is already like that; nothing was changed."],
+	[/Reopen it in the same call with updateThread\(db, (\d+), \{[^}]*\}\), or start another thread/g, 'Reopen it first with "chronicle thread reopen $1"'],
 	[/Omit projectId, pass (\d+), or move the thread with updateThread/g, "Leave out --project, or pass $1"],
 	[/Find the (thread|entry)'s id first, or create one/g, '"chronicle $1s" lists the ids'],
 	[/; "yesterday" is for the agent to resolve first/g, ""],

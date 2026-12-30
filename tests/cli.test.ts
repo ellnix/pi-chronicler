@@ -270,9 +270,26 @@ describe("changing", () => {
 
 		await chronicle(["thread", "archive", String(thread.id)]);
 		expect(await status()).toBe("archived");
-		expect((await chronicle(["thread", "archive", String(thread.id)])).err).toContain("already has that status");
+		expect((await chronicle(["thread", "archive", String(thread.id)])).err).toContain("already like that");
 		await chronicle(["thread", "reopen", String(thread.id)]);
 		expect(await status()).toBe("open");
+	});
+
+	test("moves a thread with its entries, saying when that stops them being private", async () => {
+		const db = await database();
+		const secret = createProject(db, { private: 1 });
+		const open = createProject(db);
+		const thread = createThread(db, { project_id: secret.id });
+		createEntry(db, { thread_id: thread.id, project_id: secret.id });
+		const move = (project: number) => chronicle(["thread", "move", String(thread.id), String(project)]);
+
+		expect((await move(open.id)).out).toContain("no longer private");
+		expect(db.prepare("SELECT project_id FROM entries").get()).toEqual({ project_id: open.id });
+		expect((await move(secret.id)).out).not.toContain("private unless");
+		expect((await move(secret.id)).err).toContain("already like that");
+
+		await chronicle(["thread", "archive", String(thread.id)]);
+		expect((await move(open.id)).err).toContain(`chronicle thread reopen ${thread.id}`);
 	});
 
 	test("project edit changes the project and its aliases, or nothing at all", async () => {

@@ -2,9 +2,10 @@ import * as path from "node:path";
 import { writeWithAssets } from "../core/assets.ts";
 import { createEntry, type EntryStatus, type LinkKind } from "../core/entries.ts";
 import { addAlias, removeAlias, updateProject, type AliasKind, type ProjectAlias } from "../core/projects.ts";
-import { searchEntries } from "../core/search.ts";
+import { projectSummary, searchEntries, threadProject } from "../core/search.ts";
 import { updateThread, type ThreadStatus } from "../core/threads.ts";
 import { entryBlock, errorMessage } from "../shared/format.ts";
+import { exposureWarning } from "../shared/privacy.ts";
 import { list, number, optionalNumber, pair, print, text, warn, type Command } from "./command.ts";
 import { json, printable } from "./output.ts";
 
@@ -70,6 +71,30 @@ function threadStatus(name: string, status: ThreadStatus, summary: string): Comm
 	};
 }
 
+// Does not ask, as it can be moved back.
+const moveThread: Command = {
+	name: "thread move",
+	usage: "<id> <project>",
+	summary: "Move a thread and its entries to another project.",
+	options: {},
+	async run(call) {
+		const id = number(call.args[0]!, "The thread id");
+		const projectId = number(call.args[1]!, "The project id");
+		const lines = (await call.open()).write((db) => {
+			const from = threadProject(db, id);
+			const thread = updateThread(db, id, { projectId });
+			const { total } = searchEntries(db, { threadId: id, limit: 1 });
+			const to = printable(projectSummary(db, projectId).name);
+			const warning = exposureWarning(db, from!, projectId);
+			return [
+				`Thread ${id} "${printable(thread.title)}" is now in project ${projectId} "${to}", with ${total} ${total === 1 ? "entry" : "entries"}.`,
+				...(warning ? [warning] : []),
+			];
+		});
+		print(call.io, lines.join("\n"));
+	},
+};
+
 const editProject: Command = {
 	name: "project edit",
 	usage: "<id>",
@@ -116,5 +141,6 @@ export const writeCommands = [
 	add,
 	threadStatus("thread archive", "archived", "Archive a thread: no entry can be added to it or changed."),
 	threadStatus("thread reopen", "open", "Reopen an archived thread."),
+	moveThread,
 	editProject,
 ];
