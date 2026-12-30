@@ -4,9 +4,10 @@ import { errorMessage } from "../shared/format.ts";
 import { print, type Command, type Io } from "./command.ts";
 import { errorLine } from "./output.ts";
 import { readCommands } from "./read.ts";
+import { removeCommands } from "./remove.ts";
 import { writeCommands } from "./write.ts";
 
-const commands: Command[] = [...readCommands, ...writeCommands];
+const commands: Command[] = [...readCommands, ...writeCommands, ...removeCommands];
 
 /** Runs one command line and returns its exit code. Errors become one line on `io.error`. */
 export async function main(args: string[], io: Io): Promise<number> {

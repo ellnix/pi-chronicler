@@ -171,6 +171,13 @@ export function listAssets(db: DatabaseSync, entryId: number): Asset[] {
 	return rows.map((row) => ({ ...assetFields(row), file: path.join(dir, ...row.path.split("/")) }));
 }
 
+export function getAsset(db: DatabaseSync, assetId: number): Asset {
+	const id = requireId(assetId, "asset id", "nothing was read");
+	const row = db.prepare("SELECT id, entry_id, type, path, caption, role FROM assets WHERE id = ?").get(id) as unknown as AssetRow | undefined;
+	if (!row) throw new Error(`There is no asset with id ${id}. List the entry's assets to see the ids.`);
+	return { ...assetFields(row), file: path.join(chronicleFolder(db), ...row.path.split("/")) };
+}
+
 function attachAsset(db: DatabaseSync, input: AttachAssetInput, created: Set<string>): Asset {
 	const entryId = requireId(input.entryId, "entryId", "nothing was attached");
 	const source = requireSource(input.file);

@@ -1,9 +1,11 @@
 import * as path from "node:path";
 import { writeWithAssets } from "../core/assets.ts";
 import { createEntry, type EntryStatus, type LinkKind } from "../core/entries.ts";
+import { addAlias, removeAlias, updateProject, type AliasKind, type ProjectAlias } from "../core/projects.ts";
 import { searchEntries } from "../core/search.ts";
+import { updateThread, type ThreadStatus } from "../core/threads.ts";
 import { entryBlock, errorMessage } from "../shared/format.ts";
-import { list, optionalNumber, pair, print, text, type Command } from "./command.ts";
+import { list, number, optionalNumber, pair, print, text, type Command } from "./command.ts";
 import { json, printable } from "./output.ts";
 
 const add: Command = {
@@ -53,4 +55,65 @@ const add: Command = {
 	},
 };
 
-export const writeCommands = [add];
+function threadStatus(name: string, status: ThreadStatus, summary: string): Command {
+	return {
+		name,
+		usage: "<id>",
+		summary,
+		options: {},
+		async run(call) {
+			const id = number(call.args[0]!, "The thread id");
+			const thread = (await call.open()).write((db) => updateThread(db, id, { status }));
+			print(call.io, `Thread ${thread.id} "${printable(thread.title)}" is now ${thread.status}.`);
+		},
+	};
+}
+
+const editProject: Command = {
+	name: "project edit",
+	usage: "<id>",
+	summary: "Change a project and its aliases.",
+	options: {
+		name: { type: "string", value: "name", help: "Rename it." },
+		description: { type: "string", value: "text", help: "Its new one-line description." },
+		private: { type: "boolean", help: "Make everything in it private; --no-private undoes that." },
+		"add-alias": { type: "string", multiple: true, value: "kind:value", help: "remote, path or name. Repeatable." },
+		"remove-alias": { type: "string", multiple: true, value: "kind:value", help: "Repeatable; done before adding." },
+	},
+	async run(call) {
+		const id = number(call.args[0]!, "The project id");
+		if (Object.keys(call.options).length === 0) throw new Error("Nothing to change: give at least one option.");
+		const aliases = (option: string) =>
+			list(call, option).map((given): ProjectAlias => {
+				const { kind, value } = pair(given, option);
+				return { kind: kind as AliasKind, value };
+			});
+		const added = aliases("add-alias");
+		const removed = aliases("remove-alias");
+		const changes = {
+			name: text(call, "name"),
+			description: text(call, "description"),
+			private: call.options.private as boolean | undefined,
+		};
+		const lines = (await call.open()).write((db) => {
+			const gone = removed.map((alias) => removeAlias(db, id, alias));
+			const project = updateProject(db, id, changes);
+			const made = added.map((alias) => addAlias(db, id, alias));
+			const { name, description, private: hidden } = printable(project);
+			return [
+				`Project ${id} "${name}"${hidden ? " (private)" : ""}`,
+				...(description ? [`    ${description}`] : []),
+				...printable(gone).map((alias) => `    removed ${alias.kind}: ${alias.value}`),
+				...printable(made).map((alias) => `    added ${alias.kind}: ${alias.value}`),
+			];
+		});
+		print(call.io, lines.join("\n"));
+	},
+};
+
+export const writeCommands = [
+	add,
+	threadStatus("thread archive", "archived", "Archive a thread, which makes its entries read-only."),
+	threadStatus("thread reopen", "open", "Reopen an archived thread."),
+	editProject,
+];

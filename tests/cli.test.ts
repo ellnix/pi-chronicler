@@ -148,3 +148,94 @@ describe("add", () => {
 		expect(err).not.toContain("updateThread");
 	});
 });
+
+describe("deleting", () => {
+	async function entryWithFile() {
+		const added = await chronicle(["add", "Invented work", "--file", fileIn(dir, "shot.png"), "--json"]);
+		return JSON.parse(added.out) as { id: number; assets: { id: number; file: string }[] };
+	}
+	const exists = async (id: number) => (await chronicle(["show", String(id)])).code === 0;
+
+	test("refuses without a terminal, and does not ask", async () => {
+		const { id, assets } = await entryWithFile();
+
+		for (const args of [["delete", "entry", String(id)], ["delete", "asset", String(assets[0]!.id)]]) {
+			const { code, err } = await chronicle(args, { terminal: false, answer: () => "y" });
+			expect(code).toBe(1);
+			expect(err).toContain("no terminal");
+		}
+		expect(fs.existsSync(assets[0]!.file)).toBe(true);
+	});
+
+	test.each([undefined, "", "n", "yess"])("keeps everything when the answer is %j", async (reply) => {
+		const { id, assets } = await entryWithFile();
+
+		const { out } = await chronicle(["delete", "entry", String(id)], { answer: () => reply });
+		expect(out).toContain("Nothing was deleted.");
+		expect(await exists(id)).toBe(true);
+		expect(fs.existsSync(assets[0]!.file)).toBe(true);
+	});
+
+	test("on yes deletes what it showed, files too", async () => {
+		const { id, assets } = await entryWithFile();
+
+		const { code, out } = await chronicle(["delete", "entry", String(id)], { answer: () => "y" });
+		expect(code).toBe(0);
+		expect(out).toContain("Invented work");
+		expect(out).toContain(assets[0]!.file);
+		expect(await exists(id)).toBe(false);
+		expect(fs.existsSync(assets[0]!.file)).toBe(false);
+	});
+
+	test("deletes one asset and keeps its entry", async () => {
+		const { id, assets } = await entryWithFile();
+
+		await chronicle(["delete", "asset", String(assets[0]!.id)], { answer: () => "yes" });
+		expect(await exists(id)).toBe(true);
+		expect(fs.existsSync(assets[0]!.file)).toBe(false);
+	});
+
+	test("refuses if the entry changed while the question was open", async () => {
+		const { id, assets } = await entryWithFile();
+		const db = await database();
+
+		const { code, err } = await chronicle(["delete", "entry", String(id)], {
+			answer: () => {
+				db.prepare("UPDATE entries SET headline = 'Something else' WHERE id = ?").run(id);
+				return "y";
+			},
+		});
+		expect(code).toBe(1);
+		expect(err).toContain("changed");
+		expect(await exists(id)).toBe(true);
+		expect(fs.existsSync(assets[0]!.file)).toBe(true);
+	});
+});
+
+describe("changing", () => {
+	test("archives and reopens a thread", async () => {
+		const thread = createThread(await database());
+		const status = async () => JSON.parse((await chronicle(["threads", "--json"])).out)[0].status;
+
+		await chronicle(["thread", "archive", String(thread.id)]);
+		expect(await status()).toBe("archived");
+		expect((await chronicle(["thread", "archive", String(thread.id)])).err).toContain("already has that status");
+		await chronicle(["thread", "reopen", String(thread.id)]);
+		expect(await status()).toBe("open");
+	});
+
+	test("project edit changes the project and its aliases, or nothing at all", async () => {
+		const { id } = createProject(await database(), { private: 1 });
+		const project = async () => JSON.parse((await chronicle(["projects", "--json"])).out)[0];
+
+		await chronicle(["project", "edit", String(id), "--name", "Invented", "--no-private", "--add-alias", "name:old one"]);
+		expect(await project()).toMatchObject({ name: "Invented", private: false, aliases: [{ kind: "name", value: "old one" }] });
+
+		const refused = await chronicle(["project", "edit", String(id), "--name", "Other", "--remove-alias", "name:absent"]);
+		expect(refused.code).toBe(1);
+		expect((await project()).name).toBe("Invented");
+
+		await chronicle(["project", "edit", String(id), "--remove-alias", "name:old one"]);
+		expect((await project()).aliases).toEqual([]);
+	});
+});
