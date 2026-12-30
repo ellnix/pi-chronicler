@@ -1,6 +1,6 @@
 {
   "name": "pi-chronicler",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A pi extension that gives agents tools and skills to log the work they have done, in an SQLite database with an assets folder beside it.",
   "keywords": [
     "pi-package"
@@ -40,6 +40,17 @@
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.12.0",
