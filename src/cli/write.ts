@@ -87,7 +87,7 @@ const moveThread: Command = {
 			const to = printable(projectSummary(db, projectId).name);
 			const warning = exposureWarning(db, from!, projectId);
 			return [
-				`Thread ${id} "${printable(thread.title)}" is now in project ${projectId} "${to}", with ${total} ${total === 1 ? "entry" : "entries"}.`,
+				`Thread ${id} "${printable(thread.title)}" moved from project ${from} to project ${projectId} "${to}", with ${total} ${total === 1 ? "entry" : "entries"}.`,
 				...(warning ? [warning] : []),
 			];
 		});

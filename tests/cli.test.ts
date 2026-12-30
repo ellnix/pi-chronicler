@@ -283,7 +283,9 @@ describe("changing", () => {
 		createEntry(db, { thread_id: thread.id, project_id: secret.id });
 		const move = (project: number) => chronicle(["thread", "move", String(thread.id), String(project)]);
 
-		expect((await move(open.id)).out).toContain("no longer private");
+		const { out } = await move(open.id);
+		expect(out).toContain(`from project ${secret.id} to project ${open.id}`);
+		expect(out).toContain("no longer private");
 		expect(db.prepare("SELECT project_id FROM entries").get()).toEqual({ project_id: open.id });
 		expect((await move(secret.id)).out).not.toContain("private unless");
 		expect((await move(secret.id)).err).toContain("already like that");
