@@ -95,6 +95,7 @@ export async function openChronicle(options: OpenOptions = {}): Promise<Chronicl
 
 	const db = new DatabaseSync(file, { timeout: LOCK_TIMEOUT_MS });
 	try {
+		db.exec("PRAGMA secure_delete = ON");
 		await useWriteAheadLog(db);
 		explainBusy(() => migrate(db, migrations, { backup: (firstPending) => backup(file, firstPending) }));
 		if (unknownMigrations(db, migrations).length === 0) publishSchemaDoc(dir);

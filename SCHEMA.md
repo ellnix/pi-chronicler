@@ -18,10 +18,13 @@ and asset files consistent.
 - **project_aliases**: git remotes, folders and other names of a project.
 - **thread_tags**: words to find a thread by.
 - **migrations**: changes made to the schema so far. Of no interest to readers.
+- **pending_deletions**: internal, paths whose asset rows are gone but whose
+  files still need deleting. Never write to it.
 - **thread_search**, **project_search** (and the tables SQLite keeps behind
   them), **stale_threads**, **stale_projects**: internal, kept up to date by
   triggers. Never write to them. You may search with `thread_search MATCH`,
-  where `rowid` is the thread's id.
+  where `rowid` is the thread's id; searching it from outside needs SQLite
+  3.42 or later.
 
 ## Rules
 
@@ -70,3 +73,8 @@ first change it was made for. If that update was tried again later, the newest
 copy ends in `.latest.db`. To restore one, close every session that uses
 chronicler, delete `chronicle.db-wal` and `chronicle.db-shm`, and replace
 `chronicle.db` with the copy.
+
+Backups made before an update still hold a deleted entry or asset: restoring
+one brings those rows back, though the deleted files do not come back. Deleting
+removes rows and files and overwrites deleted row content in the database and
+search index, but backups and an uncheckpointed WAL can still hold old bytes.

@@ -21,6 +21,8 @@ export function up(db) {
 	db.exec(`
 		CREATE VIRTUAL TABLE thread_search USING fts5(title, summary, tags, headlines, tokenize = 'porter unicode61');
 		CREATE VIRTUAL TABLE project_search USING fts5(name, description, aliases, tokenize = 'porter unicode61');
+		INSERT INTO thread_search (thread_search, rank) VALUES ('secure-delete', 1);
+		INSERT INTO project_search (project_search, rank) VALUES ('secure-delete', 1);
 
 		CREATE TABLE stale_threads (id INTEGER) STRICT;   -- always empty: index_thread handles a row as it comes in
 		CREATE TABLE stale_projects (id INTEGER) STRICT;  -- the same, for index_project

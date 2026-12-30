@@ -97,6 +97,11 @@ const STATUSES: EntryStatus[] = ["done", "in_progress", "abandoned", "reverted"]
 const SOURCES: EntrySource[] = ["agent", "user"];
 const KINDS: LinkKind[] = ["commit", "pr", "url", "file"];
 
+/** Timestamps have second resolution: a held or rewound clock still moves updated_at forward. */
+export function nextUpdatedAt(current: string, now: string = utcTimestamp()): string {
+	return now > current ? now : utcTimestamp(new Date(Date.parse(current) + 1000));
+}
+
 /** Creates one goal. The user's clock can be set with `options` (tests do). */
 export function createEntry(db: DatabaseSync, input: CreateEntryInput, options: TimeOptions = {}): Entry {
 	const zone = clock(options);
@@ -206,8 +211,7 @@ export function updateEntry(db: DatabaseSync, id: number, changes: EntryChanges,
 		);
 	}
 
-	// Timestamps have second resolution: a held or rewound clock still changes updated_at.
-	const next = now > row.updated_at ? now : utcTimestamp(new Date(Date.parse(row.updated_at) + 1000));
+	const next = nextUpdatedAt(row.updated_at, now);
 	columns.push(["updated_at", next]);
 	const sql = `UPDATE entries SET ${columns.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ? RETURNING *`;
 	const updated = db.prepare(sql).get(...columns.map(([, value]) => value), id) as unknown as EntryRow;
