@@ -159,6 +159,66 @@ export function retryPendingDeletions(chronicle: Chronicle): AssetDeletionFailur
 	return drainPendingDeletions(chronicle);
 }
 
+export interface OrphanedFile {
+	/** Relative to the chronicle's folder, with forward slashes. */
+	path: string;
+	/** Absolute path. */
+	file: string;
+	bytes: number;
+}
+
+/**
+ * Files named like our assets that no row refers to and that are not already
+ * waiting to be deleted. Symlinks are not followed. Call it inside
+ * `chronicle.write`: a file being attached is on disk before its row is
+ * committed, and only the write lock keeps that from being seen.
+ */
+export function findOrphanedFiles(db: DatabaseSync): OrphanedFile[] {
+	const known = new Set(
+		db
+			.prepare("SELECT path FROM assets UNION SELECT path FROM pending_deletions")
+			.all()
+			.map((row) => String(row.path)),
+	);
+	const dir = chronicleFolder(db);
+	return filesBelow(dir, "assets")
+		.filter((stored) => OWN_ASSET_PATH.test(stored) && !known.has(stored))
+		.sort()
+		.map((stored) => {
+			const file = path.join(dir, ...stored.split("/"));
+			return { path: stored, file, bytes: fs.lstatSync(file).size };
+		});
+}
+
+export interface OrphanRemoval {
+	removed: string[];
+	/** Asked for but no longer orphaned, so left alone. */
+	kept: string[];
+	undeleted: AssetDeletionFailure[];
+}
+
+/** Deletes those of `paths` that are still orphaned once nothing else can write. */
+export function removeOrphanedFiles(chronicle: Chronicle, paths: string[]): OrphanRemoval {
+	return chronicle.write((db) => {
+		const orphans = new Set(findOrphanedFiles(db).map((orphan) => orphan.path));
+		const dir = chronicleFolder(db);
+		const removal: OrphanRemoval = { removed: [], kept: [], undeleted: [] };
+		for (const stored of paths) {
+			if (!orphans.has(stored)) {
+				removal.kept.push(stored);
+				continue;
+			}
+			try {
+				fs.unlinkSync(assetFile(dir, stored));
+				removal.removed.push(stored);
+			} catch (error) {
+				removal.undeleted.push({ path: stored, file: path.join(dir, ...stored.split("/")), reason: errorMessage(error) });
+			}
+		}
+		return removal;
+	});
+}
+
 /** The assets of an entry, in the order they were attached. A file may be missing. */
 export function listAssets(db: DatabaseSync, entryId: number): Asset[] {
 	const id = requireId(entryId, "entry id", "nothing was listed");
@@ -374,6 +434,22 @@ function drainPendingDeletions(chronicle: Chronicle): AssetDeletionFailure[] {
 		for (const stored of pending) failures.push({ path: stored, reason });
 	}
 	return failures;
+}
+
+/** The regular files under `relative`, also relative. A missing folder has none. */
+function filesBelow(dir: string, relative: string): string[] {
+	let items: fs.Dirent[];
+	try {
+		items = fs.readdirSync(path.join(dir, relative), { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw new Error(`Could not read "${path.join(dir, relative)}": ${errorMessage(error)}.`, { cause: error });
+	}
+	return items.flatMap((item) => {
+		const name = `${relative}/${item.name}`;
+		if (item.isDirectory()) return filesBelow(dir, name);
+		return item.isFile() ? [name] : [];
+	});
 }
 
 function assetFields(row: AssetRow): StoredAsset {

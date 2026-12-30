@@ -1,5 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getAsset, writeWithAssets, type AssetActions } from "../core/assets.ts";
+import {
+	findOrphanedFiles,
+	getAsset,
+	removeOrphanedFiles,
+	retryPendingDeletions,
+	writeWithAssets,
+	type AssetActions,
+	type AssetDeletionFailure,
+} from "../core/assets.ts";
 import { searchEntries } from "../core/search.ts";
 import { assetLine, entryBlock, leftovers } from "../shared/format.ts";
 import { number, print, type Call, type Command } from "./command.ts";
@@ -23,6 +31,11 @@ async function remove(call: Call, describe: (db: DatabaseSync) => string, act: (
 		act(actions);
 	});
 	print(call.io, "Deleted. The original files and any backup are untouched.");
+	return warn(call, undeleted);
+}
+
+/** The exit code: 1 if files are left that should be gone. */
+function warn(call: Call, undeleted: AssetDeletionFailure[]): number {
 	if (undeleted.length === 0) return 0;
 	call.io.error.write(`${leftovers(printable(undeleted))}\n`);
 	return 1;
@@ -69,4 +82,32 @@ const deleteAsset: Command = {
 	},
 };
 
-export const removeCommands = [deleteEntry, deleteAsset];
+const clean: Command = {
+	name: "clean",
+	usage: "",
+	summary: "Delete files in assets/ that nothing refers to, after asking.",
+	options: {},
+	async run(call) {
+		requireTerminal(call.io);
+		const chronicle = await call.open();
+		const code = warn(call, retryPendingDeletions(chronicle));
+		// A write, so that a file another session is attaching is not listed.
+		const orphans = chronicle.write(findOrphanedFiles);
+		if (orphans.length === 0) {
+			print(call.io, "Nothing to clean: no file in assets/ is unaccounted for.");
+			return code;
+		}
+		print(call.io, "Nothing refers to these files:");
+		for (const { file, bytes } of printable(orphans)) print(call.io, `${file}  (${bytes} bytes)`);
+		if (!(await confirmed(call.io, `Delete ${orphans.length === 1 ? "this file" : `these ${orphans.length} files`}?`))) {
+			print(call.io, "Nothing was deleted.");
+			return 1;
+		}
+		const { removed, kept, undeleted } = removeOrphanedFiles(chronicle, orphans.map((orphan) => orphan.path));
+		print(call.io, `Deleted ${removed.length} file${removed.length === 1 ? "" : "s"}.`);
+		for (const stored of printable(kept)) print(call.io, `Left alone, as it is no longer an unused file: ${stored}`);
+		return warn(call, undeleted) || code;
+	},
+};
+
+export const removeCommands = [deleteEntry, deleteAsset, clean];

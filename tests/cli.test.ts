@@ -239,3 +239,41 @@ describe("changing", () => {
 		expect((await project()).aliases).toEqual([]);
 	});
 });
+
+describe("clean", () => {
+	function orphan(name: string): string {
+		const folder = path.join(dir, "assets", "2026", "12");
+		fs.mkdirSync(folder, { recursive: true });
+		return fileIn(folder, name);
+	}
+
+	test("deletes after a yes what it listed, except what has been claimed since", async () => {
+		const { id } = JSON.parse((await chronicle(["add", "Invented work", "--json"])).out);
+		const unused = orphan("1-00000001.txt");
+		const claimed = orphan("1-00000002.txt");
+		const db = await database();
+		let later = "";
+
+		const { code, out } = await chronicle(["clean"], {
+			answer: () => {
+				db.prepare("INSERT INTO assets (entry_id, type, path, caption) VALUES (?, 'text', ?, '')").run(id, "assets/2026/12/1-00000002.txt");
+				later = orphan("1-00000003.txt");
+				return "y";
+			},
+		});
+
+		expect(code).toBe(0);
+		expect(out).toContain(unused);
+		expect(out).toContain("no longer an unused file");
+		expect([unused, claimed, later].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
+	});
+
+	test("keeps files without a yes, and refuses without a terminal", async () => {
+		await database();
+		const unused = orphan("1-00000001.txt");
+
+		expect((await chronicle(["clean"], { answer: () => "" })).out).toContain("Nothing was deleted.");
+		expect((await chronicle(["clean"], { terminal: false, answer: () => "y" })).code).toBe(1);
+		expect(fs.existsSync(unused)).toBe(true);
+	});
+});

@@ -3,8 +3,8 @@
 A [pi](https://pi.dev) extension that gives agents tools and skills to log the
 work they have done, so you can later ask what happened and when.
 
-**Status:** early development. The extension and its tools work; the skills and
-the command line do not exist yet.
+**Status:** early development. The extension, its tools and the command line
+work; the skills do not exist yet.
 
 ## Install
 
@@ -28,6 +28,27 @@ A pi-quartermaster crew member gets none of them.
 The log is an SQLite database with a folder of assets beside it, in
 `~/.local/share/chronicler` (or `$XDG_DATA_HOME/chronicler`; `CHRONICLER_DIR`
 overrides both). It can be read without chronicler: see [SCHEMA.md](SCHEMA.md).
+
+## CLI
+
+`chronicle` reads and writes the same log from a terminal, for logging your own
+work and for what the tools leave out. `npm link` in a checkout puts it on your
+`PATH`; `node bin/chronicle.js` runs it without that.
+
+| Command | Does |
+|---|---|
+| `chronicle entries [words]` | Lists today's entries; `--all`, `--day`, `--from`, `--to` for others |
+| `chronicle threads [words]`, `projects [words]` | Lists them with their ids |
+| `chronicle show <entry>` | One entry in full |
+| `chronicle add <headline>` | Logs work as your own |
+| `chronicle thread archive <id>`, `thread reopen <id>` | Closes a thread, or opens it again |
+| `chronicle project edit <id>` | Renames, describes, marks private, changes aliases |
+| `chronicle delete entry <id>`, `delete asset <id>` | Deletes for good |
+| `chronicle clean` | Deletes files in `assets/` that nothing refers to |
+
+`--help` shows each command's options, and the reading commands and `add` take
+`--json`. `delete` and `clean` show what will go and ask first. They need a
+terminal, and there is no flag to skip the question.
 
 ## Development
 
