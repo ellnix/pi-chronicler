@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { retryPendingDeletions } from "../core/assets.ts";
 import { openChronicle, type Chronicle } from "../core/chronicle.ts";
+import { chronicleDir } from "../core/paths.ts";
 import { sessionContext } from "./context.ts";
 import { errorMessage, leftovers, notify } from "./format.ts";
 import { registerTools } from "./tools.ts";
@@ -18,7 +19,8 @@ export default function chronicler(pi: ExtensionAPI): void {
 	const open = (): Promise<Chronicle> => {
 		opening ??= openChronicle().catch((error) => {
 			opening = undefined; // The next call tries again.
-			throw error;
+			const message = `Could not open the chronicle at ${chronicleDir()}; nothing was read or written: ${errorMessage(error)}`;
+			throw new Error(message, { cause: error });
 		});
 		return opening;
 	};
@@ -33,7 +35,7 @@ export default function chronicler(pi: ExtensionAPI): void {
 			if (left.length > 0) notify(ctx, leftovers(left), "warning");
 		} catch (error) {
 			chronicle = new Error(errorMessage(error));
-			notify(ctx, `Chronicler could not open the chronicle: ${errorMessage(error)}`, "warning");
+			notify(ctx, errorMessage(error), "warning");
 		}
 		context = sessionContext(chronicle, ctx.cwd);
 	});

@@ -209,8 +209,8 @@ describe("context", () => {
 		vi.stubEnv("CHRONICLER_DIR", blocked);
 		const own = await session();
 		expect(await own.context()).toContain("could not be determined");
-		expect(own.notices).toEqual([["warning", expect.stringContaining("could not open")]]);
-		await expect(own.call("chronicle_search", { find: "entries" })).rejects.toThrow(/EEXIST|ENOTDIR/);
+		expect(own.notices).toEqual([["warning", expect.stringContaining("Could not open the chronicle at")]]);
+		await expect(own.call("chronicle_search", { find: "entries" })).rejects.toThrow(`Could not open the chronicle at ${blocked}; nothing was read or written:`);
 		vi.stubEnv("CHRONICLER_DIR", dir);
 		expect(await own.call("chronicle_search", { find: "entries" })).toContain("0 entries");
 	});
@@ -318,6 +318,24 @@ describe("chronicle_log adds", () => {
 		expect(row("entries", 1)!.project_id).toBe(thread.project_id);
 	});
 
+	test("refuses a second open thread of the same title", async () => {
+		const { call } = await session();
+		const db = database();
+		const project = createProject(db);
+		const add = () => call("chronicle_log", { headline: "x", project: project.id, thread: { title: "Sync" } });
+		const results = await Promise.allSettled([add(), call("chronicle_log", { headline: "y", project: project.id, thread: { title: " sync " } })]);
+		expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+		await expect(add()).rejects.toThrow(
+			`open thread with that title: thread 1 (last activity ${TODAY}). If this is the same effort, give thread: 1. If it is a new one, archive thread 1 or pick another title.`,
+		);
+		expect([count("threads"), count("entries")]).toEqual([1, 1]);
+		await call("chronicle_log", { headline: "z", project: project.id, thread: { title: "Sync 2" } });
+		await call("chronicle_log", { headline: "z", project: createProject(db).id, thread: { title: "Sync" } });
+		await call("chronicle_thread", { thread: 1, status: "archived" });
+		await add();
+		expect(count("threads")).toBe(4);
+	});
+
 	test("puts the core's words in terms of the tools", async () => {
 		const { call } = await session();
 		const thread = createThread(database(), { status: "archived" });
@@ -389,7 +407,7 @@ describe("chronicle_log updates", () => {
 	test("more_work on an earlier day says first that the dates did not move", async () => {
 		const { call } = await logged();
 		const answer = await call("chronicle_log", { entry: 1, change: "more_work", day: "2026-12-27", status: "done" });
-		expect(answer).toContain("done. Dates NOT moved, still 2026-12-28 (Monday): that is not later work. If the recorded date is wrong, use change=correct_dates.");
+		expect(answer).toContain("done. Dates NOT moved, still 2026-12-28 (Monday): that is not later work. If the work was done today, repeat with change=more_work and no day.");
 		expect(row("entries", 1)).toMatchObject({ status: "done", local_date: "2026-12-28" });
 	});
 
@@ -398,6 +416,27 @@ describe("chronicle_log updates", () => {
 		const answer = await call("chronicle_log", { entry: 1, change: "edit", detail: "second" });
 		expect(answer).toContain("Dates still 2026-12-28 (Monday).");
 		expect(row("entries", 1)).toMatchObject({ detail: "second", local_date: "2026-12-28" });
+	});
+
+	test("shows the text it replaced", async () => {
+		const { call } = await logged({ why: "reason", detail: "first\nsecond" });
+		const answer = await call("chronicle_log", { entry: 1, change: "edit", detail: "third", why: "reason" });
+		expect(answer).toContain("Replaced detail, which was: first\nsecond\n");
+		expect(answer).not.toContain("Replaced why");
+		expect(answer).not.toContain("Replaced headline");
+	});
+
+	test("does not mention text that was empty before", async () => {
+		const { call } = await logged();
+		expect(await call("chronicle_log", { entry: 1, change: "edit", why: "new", detail: "new" })).not.toContain("Replaced");
+	});
+
+	test("says so when the replaced text is too long to show", async () => {
+		const { call } = await logged({ why: "short", detail: "x".repeat(50_000) });
+		const answer = await call("chronicle_log", { entry: 1, change: "edit", why: "other", detail: "y" });
+		expect(answer).toContain("Replaced why, which was: short");
+		expect(answer).toContain("Replaced detail; the old text is too long to show here");
+		expect(Buffer.byteLength(answer)).toBeLessThan(50_000);
 	});
 
 	test("correct_dates sets them", async () => {
@@ -490,6 +529,8 @@ describe("chronicle_search", () => {
 		expect(Buffer.byteLength(answer)).toBeLessThan(50_000);
 		expect(answer).toContain("Too long to show: entries 2, 1.");
 		expect(answer.match(/x{20000}/g)).toHaveLength(2);
+		createEntry(db, { headline: "small", detail: null, happened_at: "2026-11-01T12:00:00Z" });
+		expect(await call("chronicle_search", { find: "entries" })).toContain("| small |");
 	});
 
 	test("finds threads and projects", async () => {
@@ -507,6 +548,14 @@ describe("chronicle_search", () => {
 		expect(await call("chronicle_search", { find: "projects" })).toContain(
 			`1 projects.\n- ${project.id} | Website | private | last activity 2025-11-02\n  The site\n  aliases: name www`,
 		);
+	});
+
+	test("marks a thread that is archived", async () => {
+		const { call } = await session();
+		const db = database();
+		const thread = createThread(db, { status: "archived", title: "Old" });
+		createEntry(db, { thread_id: thread.id, project_id: thread.project_id! });
+		expect(await call("chronicle_search", { find: "entries" })).toContain(`thread ${thread.id} Old (archived)`);
 	});
 
 	test.each([
@@ -535,6 +584,18 @@ describe("chronicle_thread", () => {
 		);
 		await expect(call("chronicle_thread", { thread: thread.id })).rejects.toThrow("changes nothing");
 		await expect(call("chronicle_thread", { thread: 99, title: "x" })).rejects.toThrow("no thread with id 99");
+	});
+});
+
+describe("chronicle_thread and privacy", () => {
+	test("says when a move leaves a private project", async () => {
+		const { call } = await session();
+		const db = database();
+		const secret = createProject(db, { private: 1 });
+		const open = createProject(db);
+		const thread = createThread(db, { project_id: secret.id });
+		expect(await call("chronicle_thread", { thread: thread.id, project: open.id })).toContain("no longer private");
+		expect(await call("chronicle_thread", { thread: thread.id, project: secret.id })).not.toContain("no longer private");
 	});
 });
 

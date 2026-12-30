@@ -116,9 +116,22 @@ export function searchEntries(
 	return { entries, total: matching.length };
 }
 
-export function projectName(db: DatabaseSync, id: number): string {
-	const row = db.prepare("SELECT name FROM projects WHERE id = ?").get(id);
-	return row ? String(row.name) : "";
+export function projectSummary(db: DatabaseSync, id: number): { name: string; private: boolean } {
+	const row = db.prepare("SELECT name, private FROM projects WHERE id = ?").get(id);
+	return { name: String(row?.name ?? ""), private: row?.private === 1 };
+}
+
+/** An open thread of the project with this title, ignoring case and outer spaces. */
+export function openThreadTitled(db: DatabaseSync, projectId: number, title: string): { id: number; lastActivity: string | null } | undefined {
+	const wanted = title.trim().toLowerCase();
+	const rows = db
+		.prepare(`
+			SELECT t.id, t.title, (SELECT max(local_date) FROM entries WHERE thread_id = t.id) AS lastActivity
+			FROM threads t WHERE t.project_id = ? AND t.status = 'open' ORDER BY t.id
+		`)
+		.all(projectId);
+	const found = rows.find((row) => String(row.title).trim().toLowerCase() === wanted);
+	return found && { id: Number(found.id), lastActivity: found.lastActivity as string | null };
 }
 
 /** Undefined if there is no such thread. */

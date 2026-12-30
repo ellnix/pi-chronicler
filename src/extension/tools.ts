@@ -7,7 +7,15 @@ import { writeWithAssets, type AssetActions, type WriteResult } from "../core/as
 import type { Chronicle } from "../core/chronicle.ts";
 import { createEntry, updateEntry, type EntryChanges } from "../core/entries.ts";
 import { addAlias, createProject } from "../core/projects.ts";
-import { projectName, searchEntries, searchProjects, searchThreads, threadProject, type FoundEntry } from "../core/search.ts";
+import {
+	openThreadTitled,
+	projectSummary,
+	searchEntries,
+	searchProjects,
+	searchThreads,
+	threadProject,
+	type FoundEntry,
+} from "../core/search.ts";
 import { createThread, updateThread } from "../core/threads.ts";
 import { localDay } from "../core/time.ts";
 import { assetLine, days, entryBlock, errorMessage, inToolTerms, leftovers, notify, place, today, weekday } from "./format.ts";
@@ -69,7 +77,7 @@ const logSchema = object({
 				'Required without a thread or with a new one; an existing thread has its own. A project id (a number, not a name), "none", or an object (not a JSON string) for a new project.',
 		}),
 	),
-	day: Optional(text("The last day worked, YYYY-MM-DD. Today if left out. Count from today's date; do not guess it.")),
+	day: Optional(text("The last day worked, YYYY-MM-DD. Leave out for work done today. Count from today's date; do not guess it.")),
 	started: Optional(text("The day the work began, if it spanned days. Only when adding or with change=correct_dates.")),
 	change: Optional(
 		oneOf(
@@ -204,9 +212,11 @@ function fit(entries: FoundEntry[]): string[] {
 	let size = 0;
 	for (const entry of entries) {
 		const block = entryBlock(entry);
-		size += Buffer.byteLength(block);
-		if (shown.length === 0 || size <= MAX_ANSWER_BYTES) shown.push(block);
-		else omitted.push(entry.id);
+		const grown = size + Buffer.byteLength(block);
+		if (shown.length === 0 || grown <= MAX_ANSWER_BYTES) {
+			shown.push(block);
+			size = grown;
+		} else omitted.push(entry.id);
 	}
 	if (omitted.length > 0) shown.push(`Too long to show: entries ${omitted.join(", ")}. Narrow the search to see them.`);
 	return shown;
@@ -228,6 +238,16 @@ function log(chronicle: Chronicle, params: LogParams, ctx: ExtensionContext): st
 		}
 		let threadId = typeof params.thread === "number" ? params.thread : params.thread === "none" ? null : undefined;
 		if (typeof params.thread === "object") {
+			// Two calls of one message would otherwise each make it, and no tool merges threads.
+			const same = openThreadTitled(db, projectId as number, params.thread.title);
+			if (same) {
+				const active = same.lastActivity ? `last activity ${same.lastActivity}` : "no entries";
+				throw new Error(
+					`The project already has an open thread with that title: thread ${same.id} (${active}). ` +
+						`If this is the same effort, give thread: ${same.id}. If it is a new one, archive thread ${same.id} or pick another title. ` +
+						`Nothing was written.`,
+				);
+			}
 			const thread = createThread(db, { ...params.thread, projectId: projectId as number });
 			threadId = thread.id;
 			created.push(`thread ${thread.id} "${thread.title}"`);
@@ -260,7 +280,7 @@ function log(chronicle: Chronicle, params: LogParams, ctx: ExtensionContext): st
 	let dates = `${days(entry, weekday)}.`;
 	if (before) {
 		if (notMoved) {
-			dates = `Dates NOT moved, still ${days(entry, weekday)}: that is not later work. If the recorded date is wrong, use change=correct_dates.`;
+			dates = `Dates NOT moved, still ${days(entry, weekday)}: that is not later work. If the work was done today, repeat with change=more_work and no day. If the recorded date is wrong, use change=correct_dates.`;
 		} else if (days(before) !== days(entry)) dates = `Dates moved: now ${days(entry, weekday)}, was ${days(before, weekday)}.`;
 		else dates = `Dates still ${days(entry, weekday)}.`;
 	}
@@ -273,9 +293,23 @@ function log(chronicle: Chronicle, params: LogParams, ctx: ExtensionContext): st
 		`${place(entry)}.`,
 		...(created.length > 0 ? [`Created ${created.join(" and ")}.`] : []),
 		...files.map(assetLine),
+		...(before ? replaced(before, entry) : []),
 		...warn(undeleted, ctx),
 		`Today is ${today()}.`,
 	].join("\n");
+}
+
+/** Nothing keeps the old text, so this answer is the last chance to put it back. */
+function replaced(before: FoundEntry, after: FoundEntry): string[] {
+	let size = 0;
+	return (["headline", "why", "detail"] as const).flatMap((name) => {
+		const old = before[name];
+		if (!old || old === after[name]) return [];
+		size += Buffer.byteLength(old);
+		if (size <= MAX_ANSWER_BYTES) return [`Replaced ${name}, which was: ${old}`];
+		size -= Buffer.byteLength(old);
+		return [`Replaced ${name}; the old text is too long to show here, and is gone.`];
+	});
 }
 
 /** What the core cannot check, because only the tool has these parameters. */
@@ -321,13 +355,17 @@ function changeThread(chronicle: Chronicle, { thread, project, ...changes }: Sta
 	return chronicle.write((db) => {
 		const from = threadProject(db, thread);
 		const after = updateThread(db, thread, { ...changes, projectId: project });
-		const where = `project ${after.projectId} ${projectName(db, after.projectId)}`;
+		const to = projectSummary(db, after.projectId);
+		const where = `project ${after.projectId} ${to.name}`;
 		const moved = from !== after.projectId;
 		const { total } = searchEntries(db, { threadId: thread, limit: 1 });
+		const exposed = moved && !to.private && projectSummary(db, from as number).private;
+		const warning = exposed ? " It left a private project: its entries are no longer private unless marked so themselves." : "";
 		const tags = after.tags.length > 0 ? `, tags ${after.tags.join(", ")}` : "";
 		return (
 			`Thread ${after.id} "${after.title}" is ${after.status}${tags}. ` +
-			(moved ? `It moved to ${where}, with ${total} entries.` : `It is in ${where}.`)
+			(moved ? `It moved to ${where}, with ${total} entries.` : `It is in ${where}.`) +
+			warning
 		);
 	});
 }
