@@ -14,12 +14,16 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "bin": {
+    "chronicle": "./bin/chronicle.js"
+  },
   "pi": {
     "extensions": [
       "./src/extension/index.ts"
     ]
   },
   "files": [
+    "bin",
     "src",
     "migrations",
     "skills",

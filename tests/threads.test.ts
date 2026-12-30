@@ -2,7 +2,7 @@ import { faker } from "@faker-js/faker";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import { createEntry } from "../src/core/entries.ts";
-import { createThread, updateThread, type CreateThreadInput, type ThreadChanges } from "../src/core/threads.ts";
+import { createThread, mergeThreads, updateThread, type CreateThreadInput, type ThreadChanges } from "../src/core/threads.ts";
 import { memoryChronicle } from "./helpers/databases.ts";
 import { createEntry as insertEntry, createProject, createThread as insertThread } from "./helpers/factories.ts";
 
@@ -216,4 +216,43 @@ test("an archived thread can still be edited and reopened", async () => {
 	const edited = chronicle.write((given) => updateThread(given, Number(thread.id), { title: "edited", tags: ["UI"] }));
 	expect(edited).toMatchObject({ title: "edited", status: "archived", tags: ["ui"] });
 	expect(row(db, thread.id)).toMatchObject({ title: "edited", status: "archived" });
+});
+
+describe("mergeThreads", () => {
+	test("moves the entries, joins the tags and removes the emptied thread", async () => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		const [from, into] = [["old-tag", "shared"], ["shared"]].map((wanted) =>
+			chronicle.write((given) => createThread(given, input(project.id, { tags: wanted }))),
+		);
+		const entry = insertEntry(db, { thread_id: from!.id, project_id: project.id });
+
+		const merged = chronicle.write((given) => mergeThreads(given, from!.id, into!.id));
+
+		expect(merged.tags).toEqual(["old-tag", "shared"]);
+		const moved = db.prepare("SELECT thread_id, updated_at FROM entries WHERE id = ?").get(entry.id)!;
+		expect(moved.thread_id).toBe(into!.id);
+		expect(String(moved.updated_at) > String(entry.updated_at)).toBe(true);
+		expect(row(db, from!.id)).toBeUndefined();
+		expect(tags(db, from!.id)).toEqual([]);
+		expect(db.prepare("SELECT rowid FROM thread_search").all()).toEqual([{ rowid: into!.id }]);
+		expect(broken(db)).toEqual([]);
+	});
+
+	test.each([
+		["into itself", /into itself/, () => ({})],
+		["across projects", /project/, (other: number) => ({ into: { project_id: other } })],
+		["from an archived thread", /archived/, () => ({ from: { status: "archived" } })],
+		["into an archived thread", /archived/, () => ({ into: { status: "archived" } })],
+	])("refuses %s and changes nothing", async (name, message, setup) => {
+		const { chronicle, db } = await memoryChronicle();
+		const project = createProject(db);
+		const overrides: { from?: Record<string, string>; into?: Record<string, string | number> } = setup(createProject(db).id);
+		const from = insertThread(db, { project_id: project.id, ...overrides.from });
+		const into = name === "into itself" ? from : insertThread(db, { project_id: project.id, ...overrides.into });
+		const threads = count(db);
+
+		expect(() => chronicle.write((given) => mergeThreads(given, from.id, into.id))).toThrow(message);
+		expect(count(db)).toBe(threads);
+	});
 });

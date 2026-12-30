@@ -1,7 +1,8 @@
 import type { Chronicle } from "../core/chronicle.ts";
 import { readRemotes } from "../core/git.ts";
 import { matchProject, normaliseRemote } from "../core/projects.ts";
-import { errorMessage, today } from "./format.ts";
+import { errorMessage } from "../shared/format.ts";
+import { today } from "./format.ts";
 
 /** What every run is told. It says nothing about when to log: the skill does. */
 export function sessionContext(chronicle: Chronicle | Error, dir: string): string {

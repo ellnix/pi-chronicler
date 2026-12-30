@@ -5,7 +5,8 @@ import { retryPendingDeletions } from "../core/assets.ts";
 import { openChronicle, type Chronicle } from "../core/chronicle.ts";
 import { chronicleDir } from "../core/paths.ts";
 import { sessionContext } from "./context.ts";
-import { errorMessage, leftovers, notify } from "./format.ts";
+import { errorMessage, leftovers } from "../shared/format.ts";
+import { notify } from "./format.ts";
 import { registerTools } from "./tools.ts";
 
 const skillsDir = fileURLToPath(new URL("../../skills", import.meta.url));

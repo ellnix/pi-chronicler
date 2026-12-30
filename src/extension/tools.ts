@@ -18,7 +18,9 @@ import {
 } from "../core/search.ts";
 import { createThread, updateThread } from "../core/threads.ts";
 import { localDay } from "../core/time.ts";
-import { assetLine, days, entryBlock, errorMessage, inToolTerms, leftovers, notify, place, today, weekday } from "./format.ts";
+import { assetLine, days, entryBlock, errorMessage, leftovers, place } from "../shared/format.ts";
+import { exposureWarning } from "../shared/privacy.ts";
+import { inToolTerms, notify, today, weekday } from "./format.ts";
 
 const object = <T extends Record<string, TSchema>>(properties: T, description?: string) =>
 	Type.Object(properties, { additionalProperties: false, ...(description && { description }) });
@@ -359,8 +361,8 @@ function changeThread(chronicle: Chronicle, { thread, project, ...changes }: Sta
 		const where = `project ${after.projectId} ${to.name}`;
 		const moved = from !== after.projectId;
 		const { total } = searchEntries(db, { threadId: thread, limit: 1 });
-		const exposed = moved && !to.private && projectSummary(db, from as number).private;
-		const warning = exposed ? " It left a private project: its entries are no longer private unless marked so themselves." : "";
+		const exposed = exposureWarning(db, from as number, after.projectId);
+		const warning = exposed ? ` ${exposed}` : "";
 		const tags = after.tags.length > 0 ? `, tags ${after.tags.join(", ")}` : "";
 		return (
 			`Thread ${after.id} "${after.title}" is ${after.status}${tags}. ` +

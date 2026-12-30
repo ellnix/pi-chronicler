@@ -6,7 +6,9 @@ import { promisify } from "node:util";
 import { faker } from "@faker-js/faker";
 import { describe, expect, test, vi, onTestFinished } from "vitest";
 import {
+	findOrphanedFiles,
 	listAssets,
+	removeOrphanedFiles,
 	removeAsset,
 	removeEntry,
 	retryPendingDeletions,
@@ -818,3 +820,72 @@ describe("validation and documentation", () => {
 	});
 });
 
+
+describe("orphaned files", () => {
+	/** A file named like an asset, which no row knows of. */
+	function strayFile(folder: string, name = `1-${faker.string.hexadecimal({ length: 8, casing: "lower", prefix: "" })}.txt`): string {
+		fs.mkdirSync(folder, { recursive: true });
+		const file = path.join(folder, name);
+		fs.writeFileSync(file, faker.lorem.sentence());
+		return file;
+	}
+
+	async function attached() {
+		const { chronicle, dir } = await openedChronicle();
+		const { id } = addEntry(chronicle);
+		const source = strayFile(temporaryDir(), "source.txt");
+		const { result } = writeWithAssets(chronicle, (_db, actions) => actions.attach({ entryId: id, file: source }));
+		return { chronicle, dir, asset: result, month: path.dirname(result.file) };
+	}
+
+	test("are only files of our own form that no row or pending deletion names", async () => {
+		const { chronicle, month } = await attached();
+		const orphan = strayFile(month);
+		const pending = strayFile(month);
+		const stored = (file: string) => `assets/2026/06/${path.basename(file)}`;
+		chronicle.write((db) => db.prepare("INSERT INTO pending_deletions (path) VALUES (?)").run(stored(pending)));
+		strayFile(month, "notes-of-mine.txt");
+
+		expect(chronicle.write(findOrphanedFiles)).toEqual([{ path: stored(orphan), file: orphan, bytes: fs.statSync(orphan).size }]);
+	});
+
+	test("never include what a symlink in the assets folder leads to", async () => {
+		const { chronicle, dir } = await attached();
+		const outside = temporaryDir();
+		const elsewhere = strayFile(outside);
+		fs.symlinkSync(outside, path.join(dir, "assets", "2026", "07"));
+		fs.symlinkSync(elsewhere, path.join(dir, "assets", "2026", "06", "1-aaaaaaaa.txt"));
+
+		expect(chronicle.write(findOrphanedFiles)).toEqual([]);
+		const stored = `assets/2026/07/${path.basename(elsewhere)}`;
+		expect(removeOrphanedFiles(chronicle, [stored]).removed).toEqual([]);
+		expect(fs.existsSync(elsewhere)).toBe(true);
+	});
+
+	test("never include one that another session is attaching", { timeout: 20_000 }, async () => {
+		const { chronicle, dir } = await openedChronicle();
+		const other = await openChronicle({ dir });
+		onTestFinished(() => other.close());
+		const { id } = addEntry(chronicle);
+		const source = strayFile(temporaryDir(), "source.txt");
+
+		const { result } = writeWithAssets(chronicle, (_db, actions) => {
+			const asset = actions.attach({ entryId: id, file: source });
+			expect(() => removeOrphanedFiles(other, [asset.path])).toThrow("busy");
+			return asset;
+		});
+
+		expect(fs.existsSync(result.file)).toBe(true);
+	});
+
+	test("are removed only if asked for and still orphaned", async () => {
+		const { chronicle, asset, month } = await attached();
+		const asked = strayFile(month);
+		const unasked = strayFile(month);
+		const stored = `assets/2026/06/${path.basename(asked)}`;
+
+		const removal = removeOrphanedFiles(chronicle, [stored, asset.path]);
+		expect(removal).toEqual({ removed: [stored], kept: [asset.path], undeleted: [] });
+		expect([asked, unasked, asset.file].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
+	});
+});
