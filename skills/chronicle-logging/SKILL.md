@@ -1,6 +1,6 @@
 ---
 name: chronicle-logging
-description: How to log finished work in the user's chronicle. Always read this at the start of every session, before the first task, whatever the task is. It says what to log, when, and what to save before you change anything.
+description: How to log finished work in the user's chronicle. If you have no `chronicle_log` tool, ignore this skill. Otherwise always read it at the start of every session, before the first task, whatever the task is. It says what to log, when, and what to save before you change anything.
 ---
 
 # Logging work
@@ -8,8 +8,6 @@ description: How to log finished work in the user's chronicle. Always read this 
 The chronicle is the user's record of what they have done. They read it to
 answer "what did I do today?", and build reports and presentations from it.
 Log work without being asked, as soon as a goal is reached.
-
-If you have no `chronicle_log` tool, ignore this skill.
 
 ## A log is a pull request, not a commit
 
