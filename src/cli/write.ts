@@ -5,7 +5,7 @@ import { addAlias, removeAlias, updateProject, type AliasKind, type ProjectAlias
 import { searchEntries } from "../core/search.ts";
 import { updateThread, type ThreadStatus } from "../core/threads.ts";
 import { entryBlock, errorMessage } from "../shared/format.ts";
-import { list, number, optionalNumber, pair, print, text, type Command } from "./command.ts";
+import { list, number, optionalNumber, pair, print, text, warn, type Command } from "./command.ts";
 import { json, printable } from "./output.ts";
 
 const add: Command = {
@@ -40,7 +40,7 @@ const add: Command = {
 				return { kind: kind as LinkKind, target: value };
 			}),
 		};
-		const { result: entry } = writeWithAssets(await call.open(), (db, actions) => {
+		const { result: entry, undeleted } = writeWithAssets(await call.open(), (db, actions) => {
 			const { id } = createEntry(db, input);
 			for (const file of list(call, "file")) {
 				try {
@@ -52,6 +52,7 @@ const add: Command = {
 			return searchEntries(db, { entryId: id }).entries[0]!;
 		});
 		print(call.io, call.options.json ? json(entry) : `Added:\n${entryBlock(printable(entry))}`);
+		warn(call.io, undeleted); // The entry is added all the same.
 	},
 };
 
@@ -113,7 +114,7 @@ const editProject: Command = {
 
 export const writeCommands = [
 	add,
-	threadStatus("thread archive", "archived", "Archive a thread, which makes its entries read-only."),
+	threadStatus("thread archive", "archived", "Archive a thread: no entry can be added to it or changed."),
 	threadStatus("thread reopen", "open", "Reopen an archived thread."),
 	editProject,
 ];

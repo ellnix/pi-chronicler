@@ -1,4 +1,7 @@
+import type { AssetDeletionFailure } from "../core/assets.ts";
 import type { Chronicle } from "../core/chronicle.ts";
+import { leftovers } from "../shared/format.ts";
+import { printable } from "./output.ts";
 
 /** What the command line is given of the outside world. */
 export interface Io {
@@ -39,6 +42,13 @@ export interface Command {
 
 export function print(io: Io, text: string): void {
 	io.output.write(`${text}\n`);
+}
+
+/** Says which files are left that should be gone. The exit code: 1 if any are. */
+export function warn(io: Io, undeleted: AssetDeletionFailure[]): number {
+	if (undeleted.length === 0) return 0;
+	io.error.write(`${leftovers(printable(undeleted))}\n`);
+	return 1;
 }
 
 export function text(call: Call, name: string): string | undefined {

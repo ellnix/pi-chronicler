@@ -862,6 +862,22 @@ describe("orphaned files", () => {
 		expect(fs.existsSync(elsewhere)).toBe(true);
 	});
 
+	test("never include one that another session is attaching", { timeout: 20_000 }, async () => {
+		const { chronicle, dir } = await openedChronicle();
+		const other = await openChronicle({ dir });
+		onTestFinished(() => other.close());
+		const { id } = addEntry(chronicle);
+		const source = strayFile(temporaryDir(), "source.txt");
+
+		const { result } = writeWithAssets(chronicle, (_db, actions) => {
+			const asset = actions.attach({ entryId: id, file: source });
+			expect(() => removeOrphanedFiles(other, [asset.path])).toThrow("busy");
+			return asset;
+		});
+
+		expect(fs.existsSync(result.file)).toBe(true);
+	});
+
 	test("are removed only if asked for and still orphaned", async () => {
 		const { chronicle, asset, month } = await attached();
 		const asked = strayFile(month);

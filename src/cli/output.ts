@@ -32,7 +32,12 @@ const WORDING: [RegExp, string][] = [
 	[/Find the (thread|entry)'s id first, or create one/g, '"chronicle $1s" lists the ids'],
 	[/; "yesterday" is for the agent to resolve first/g, ""],
 	[/^status "/, '--status "'],
-	[/^The limit/, "--limit"],
+	[/^Chronicler was updated while.*(\(Unknown migrations: .*\))/g,
+		"This copy of chronicler is older than the one that last updated the database, so nothing was read or written. Update it. $1"],
+	[/Create it, or pass an id that exists|Check the id, or create the project first|Search for the project to get its id, or leave it out( to search all projects)?/g,
+		'"chronicle projects" lists the ids'],
+	[/Search for the thread to get its id, or leave it out/g, '"chronicle threads" lists the ids'],
+	[/List the entry's assets to see the ids/g, '"chronicle show <entry>" shows an entry\'s asset ids'],
 	[/^from (\S+) is after to (\S+)\. Swap them/, "--from $1 is after --to $2. Swap them"],
 ];
 

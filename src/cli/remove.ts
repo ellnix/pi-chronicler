@@ -6,11 +6,10 @@ import {
 	retryPendingDeletions,
 	writeWithAssets,
 	type AssetActions,
-	type AssetDeletionFailure,
 } from "../core/assets.ts";
 import { searchEntries } from "../core/search.ts";
-import { assetLine, entryBlock, leftovers } from "../shared/format.ts";
-import { number, print, type Call, type Command } from "./command.ts";
+import { assetLine, entryBlock } from "../shared/format.ts";
+import { number, print, warn, type Call, type Command } from "./command.ts";
 import { confirmed, requireTerminal } from "./confirm.ts";
 import { printable } from "./output.ts";
 
@@ -31,14 +30,7 @@ async function remove(call: Call, describe: (db: DatabaseSync) => string, act: (
 		act(actions);
 	});
 	print(call.io, "Deleted. The original files and any backup are untouched.");
-	return warn(call, undeleted);
-}
-
-/** The exit code: 1 if files are left that should be gone. */
-function warn(call: Call, undeleted: AssetDeletionFailure[]): number {
-	if (undeleted.length === 0) return 0;
-	call.io.error.write(`${leftovers(printable(undeleted))}\n`);
-	return 1;
+	return warn(call.io, undeleted);
 }
 
 function entry(db: DatabaseSync, id: number) {
@@ -90,11 +82,11 @@ const clean: Command = {
 	async run(call) {
 		requireTerminal(call.io);
 		const chronicle = await call.open();
-		const code = warn(call, retryPendingDeletions(chronicle));
+		const code = warn(call.io, retryPendingDeletions(chronicle));
 		// A write, so that a file another session is attaching is not listed.
 		const orphans = chronicle.write(findOrphanedFiles);
 		if (orphans.length === 0) {
-			print(call.io, "Nothing to clean: no file in assets/ is unaccounted for.");
+			print(call.io, "Nothing to clean: assets/ has no unused file of chronicler's own.");
 			return code;
 		}
 		print(call.io, "Nothing refers to these files:");
@@ -106,7 +98,7 @@ const clean: Command = {
 		const { removed, kept, undeleted } = removeOrphanedFiles(chronicle, orphans.map((orphan) => orphan.path));
 		print(call.io, `Deleted ${removed.length} file${removed.length === 1 ? "" : "s"}.`);
 		for (const stored of printable(kept)) print(call.io, `Left alone, as it is no longer an unused file: ${stored}`);
-		return warn(call, undeleted) || code;
+		return warn(call.io, undeleted) || code;
 	},
 };
 

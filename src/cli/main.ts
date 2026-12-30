@@ -20,7 +20,7 @@ export async function main(args: string[], io: Io): Promise<number> {
 		const command = commands.find(({ name }) => name.split(" ").every((word, i) => args[i] === word));
 		if (!command) {
 			const group = commands.filter(({ name }) => name.startsWith(`${args[0]} `));
-			if (group.length > 0 && (args[1] === "--help" || args[1] === "-h")) {
+			if (group.length > 0 && (args[1] === undefined || args[1] === "--help" || args[1] === "-h")) {
 				print(io, overview(group));
 				return 0;
 			}

@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { faker } from "@faker-js/faker";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { main } from "../src/cli/main.ts";
 import { connect, temporaryDir } from "./helpers/databases.ts";
 import { createEntry, createProject, createThread } from "./helpers/factories.ts";
@@ -25,16 +25,18 @@ beforeEach(() => {
 interface Options {
 	/** Whether there is a terminal to ask in. */
 	terminal?: boolean;
+	/** Whether it can be seen there, if that differs. */
+	visible?: boolean;
 	/** What is answered when asked; undefined is Ctrl-C or the end of input. */
 	answer?: (question: string) => string | undefined;
 }
 
-async function chronicle(args: string[], { terminal = true, answer = () => undefined }: Options = {}) {
+async function chronicle(args: string[], { terminal = true, visible = terminal, answer = () => undefined }: Options = {}) {
 	let out = "";
 	let err = "";
 	const code = await main(args, {
 		input: { isTTY: terminal },
-		output: { isTTY: terminal, write: (text: string) => (out += text) },
+		output: { isTTY: visible, write: (text: string) => (out += text) },
 		error: { write: (text: string) => (err += text) },
 		ask: async (question) => answer(question),
 		cwd: dir,
@@ -70,11 +72,14 @@ test("the launcher runs from under node_modules through a symlink, without warni
 	const headline = faker.git.commitMessage();
 	run("add", headline);
 	expect(run("entries")).toContain(headline);
-	const stderr = execFileSync("sh", ["-c", '"$1" "$2" entries 2>&1 >/dev/null', "sh", process.execPath, link], {
-		env: { ...process.env, CHRONICLER_DIR: dir },
-		encoding: "utf8",
-	});
-	expect(stderr).toBe("");
+	// Only the two expected warnings are hidden.
+	const warn = 'process.once("beforeExit", () => { process.emitWarning("invented trouble"); process.emitWarning("another feature", "ExperimentalWarning"); })';
+	const stderrOf = (...node: string[]) =>
+		spawnSync(process.execPath, [...node, link, "entries"], { env: { ...process.env, CHRONICLER_DIR: dir }, encoding: "utf8" }).stderr;
+	expect(stderrOf()).toBe("");
+	const stderr = stderrOf("--import", `data:text/javascript,${encodeURIComponent(warn)}`);
+	expect(stderr).toContain("invented trouble");
+	expect(stderr).toContain("another feature");
 });
 
 describe("reading", () => {
@@ -111,6 +116,20 @@ describe("reading", () => {
 		expect(out).toContain("detail: first\n    second\\x1b[31m");
 	});
 
+	test("a command group alone lists its commands", async () => {
+		expect((await chronicle(["thread"])).out).toContain("thread archive");
+	});
+
+	test("core messages are reworded for the command line", async () => {
+		for (const args of [["add", "x", "--project", "9"], ["project", "edit", "9", "--name", "y"], ["entries", "--project", "9"]]) {
+			expect((await chronicle(args)).err).toContain('"chronicle projects"');
+		}
+		(await database()).prepare("INSERT INTO migrations (name, ran_at) VALUES ('9999_invented', '')").run();
+		const { err } = await chronicle(["entries"]);
+		expect(err).toContain("older");
+		expect(err).not.toContain("/reload");
+	});
+
 	test("what is asked wrongly is one line on stderr and creates nothing", async () => {
 		for (const args of [["nonsense"], ["show"], ["show", "x"], ["entries", "--all", "--day", TODAY], ["entries", "--limit", "0"]]) {
 			const { code, err } = await chronicle(args);
@@ -122,6 +141,17 @@ describe("reading", () => {
 });
 
 describe("add", () => {
+	test("adds the entry and says which old files could not be deleted", async () => {
+		const stuck = "assets/2026/12/1-00000009.txt";
+		(await database()).prepare("INSERT INTO pending_deletions (path) VALUES (?)").run(stuck);
+		fs.mkdirSync(path.join(dir, stuck), { recursive: true }); // A folder cannot be unlinked.
+
+		const { code, out, err } = await chronicle(["add", "Invented work"]);
+		expect(code).toBe(0);
+		expect(out).toContain("Invented work");
+		expect(err).toContain("1-00000009.txt");
+	});
+
 	test("logs the user's entry with its links and files", async () => {
 		const file = fileIn(dir, "note.txt");
 		const added = await chronicle(["add", "Wrote the invented report", "--file", "note.txt", "--link", "url:https://example.test/a", "--json"]);
@@ -160,9 +190,11 @@ describe("deleting", () => {
 		const { id, assets } = await entryWithFile();
 
 		for (const args of [["delete", "entry", String(id)], ["delete", "asset", String(assets[0]!.id)]]) {
-			const { code, err } = await chronicle(args, { terminal: false, answer: () => "y" });
-			expect(code).toBe(1);
-			expect(err).toContain("no terminal");
+			for (const without of [{ terminal: false }, { visible: false }]) {
+				const { code, err } = await chronicle(args, { ...without, answer: () => "y" });
+				expect(code).toBe(1);
+				expect(err).toContain("no terminal");
+			}
 		}
 		expect(fs.existsSync(assets[0]!.file)).toBe(true);
 	});
@@ -210,6 +242,25 @@ describe("deleting", () => {
 		expect(await exists(id)).toBe(true);
 		expect(fs.existsSync(assets[0]!.file)).toBe(true);
 	});
+});
+
+test("what delete and clean show before asking has no raw control characters", async () => {
+	const db = await database();
+	const { id } = createEntry(db, { headline: "bad\u001b[31m" });
+	const month = path.join(dir, "assets", "2026", "12");
+	fs.mkdirSync(month, { recursive: true });
+	fileIn(month, "1-00000001.txt");
+	// The name of an orphan is our own, so only the folder's can carry one.
+	const odd = `${dir}\u001b`;
+	fs.renameSync(dir, odd);
+	onTestFinished(() => fs.renameSync(odd, dir));
+	vi.stubEnv("CHRONICLER_DIR", odd);
+
+	for (const args of [["delete", "entry", String(id)], ["clean"]]) {
+		const { out } = await chronicle(args, { answer: () => "n" });
+		expect(out).toContain("\\x1b");
+		expect(out).not.toContain("\u001b");
+	}
 });
 
 describe("changing", () => {
@@ -266,6 +317,19 @@ describe("clean", () => {
 		expect(out).toContain(unused);
 		expect(out).toContain("no longer an unused file");
 		expect([unused, claimed, later].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
+	});
+
+	test("does not list anything while another session is writing", { timeout: 20_000 }, async () => {
+		const db = await database();
+		db.exec("BEGIN IMMEDIATE");
+		const attaching = orphan("1-00000001.txt");
+
+		const { code, out, err } = await chronicle(["clean"], { answer: () => "y" });
+		db.exec("ROLLBACK");
+
+		expect(code).toBe(1);
+		expect(err).toContain("busy");
+		expect(out).not.toContain(attaching);
 	});
 
 	test("keeps files without a yes, and refuses without a terminal", async () => {
